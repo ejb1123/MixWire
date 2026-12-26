@@ -1,12 +1,15 @@
 mod config;
+mod desktop;
 mod dsp;
+mod effects;
 mod engine;
 mod gui;
 mod layout;
 mod perf;
 mod policy;
-mod shared;
+mod service;
 mod session;
+mod shared;
 mod ui;
 
 use anyhow::{Context, Result};
@@ -25,6 +28,13 @@ struct Cli {
     /// Config file (default: ~/.config/mixwire/config.toml if it exists).
     #[arg(short, long)]
     config: Option<PathBuf>,
+
+    /// Run the background audio service without a window.
+    #[arg(long,conflicts_with_all=["headless","tui","control"])]
+    engine: bool,
+    /// Control the running engine from the terminal or desktop shortcuts.
+    #[arg(long, value_enum)]
+    control: Option<service::Action>,
 
     /// Run without any UI and print a performance report on exit.
     #[arg(long)]
@@ -78,13 +88,31 @@ fn main() -> Result<()> {
         print!("{}", toml::to_string_pretty(&Config::default())?);
         return Ok(());
     }
+    if let Some(action) = cli.control {
+        return service::control(action);
+    }
     let cfg = Config::load(cli.config.as_deref())?;
     let shared = Shared::new(&cfg);
-    let config_path = cli.config.clone().or_else(Config::default_path)
+    let config_path = cli
+        .config
+        .clone()
+        .or_else(Config::default_path)
         .context("cannot locate mixer configuration")?;
     let session_path = config_path.with_extension("session.json");
-    shared.load_session(&session_path).with_context(|| format!("reading {}", session_path.display()))?;
+    shared
+        .load_session(&session_path)
+        .with_context(|| format!("reading {}", session_path.display()))?;
 
+    if !cli.engine && !cli.headless && !cli.tui {
+        service::ensure_running(cli.config.as_deref())?;
+        let Some(_lock) = service::window_lock()? else {
+            return Ok(());
+        };
+        let client = service::Client::open(&shared)?;
+        return gui::run(shared, client, config_path, session_path);
+    }
+    let (listener, _lock) = service::bind()?;
+    let listener = cli.engine.then_some(listener);
     let (tx, rx) = pipewire::channel::channel::<engine::Command>();
     let engine_shared = shared.clone();
     let engine_cfg = cfg.clone();
@@ -98,7 +126,13 @@ fn main() -> Result<()> {
     } else if cli.tui {
         ui::run(shared.clone())
     } else {
-        gui::run(shared.clone(), tx.clone(), config_path, session_path)
+        service::serve(
+            listener.unwrap(),
+            shared.clone(),
+            tx.clone(),
+            &session_path,
+            &engine,
+        )
     };
 
     let _ = tx.send(engine::Command::Quit);
@@ -109,7 +143,12 @@ fn main() -> Result<()> {
     ui_result
 }
 
-fn headless(cfg: &Config, shared: &Arc<Shared>, duration: u64, json: Option<&std::path::Path>) -> Result<()> {
+fn headless(
+    cfg: &Config,
+    shared: &Arc<Shared>,
+    duration: u64,
+    json: Option<&std::path::Path>,
+) -> Result<()> {
     let mut cpu = perf::CpuSampler::new();
     eprintln!("MixWire headless: running {duration}s. Play audio into the MixWire sinks / talk into the mic.");
     // Let streams settle before counting.
@@ -138,13 +177,21 @@ fn build_report(cfg: &Config, shared: &Arc<Shared>, duration: u64, cpu_percent: 
         .iter()
         .map(|c| {
             let p = c.perf.snapshot();
-            let budget_us = if p.frames_per_call == 0 { 0.0 } else { p.frames_per_call as f64 / rate * 1e6 };
+            let budget_us = if p.frames_per_call == 0 {
+                0.0
+            } else {
+                p.frames_per_call as f64 / rate * 1e6
+            };
             StreamReport {
                 name: c.name.clone(),
                 node: c.node_name.clone(),
                 state: c.state(),
                 budget_us,
-                max_percent_of_budget: if budget_us == 0.0 { 0.0 } else { 100.0 * p.max_us / budget_us },
+                max_percent_of_budget: if budget_us == 0.0 {
+                    0.0
+                } else {
+                    100.0 * p.max_us / budget_us
+                },
                 perf: p,
             }
         })
@@ -164,23 +211,49 @@ fn build_report(cfg: &Config, shared: &Arc<Shared>, duration: u64, cpu_percent: 
 }
 
 fn print_report(r: &Report) {
-    println!("rate {} Hz, requested quantum {}, {} s, CPU {:.2}%, mlock {}",
-        r.rate, r.quantum_requested, r.duration_s, r.cpu_percent, if r.memory_locked { "yes" } else { "NO" });
-    println!("limits: RLIMIT_RTPRIO={:?} RLIMIT_MEMLOCK={:?} kB", r.rtprio_limit, r.memlock_limit_kb);
+    println!(
+        "rate {} Hz, requested quantum {}, {} s, CPU {:.2}%, mlock {}",
+        r.rate,
+        r.quantum_requested,
+        r.duration_s,
+        r.cpu_percent,
+        if r.memory_locked { "yes" } else { "NO" }
+    );
+    println!(
+        "limits: RLIMIT_RTPRIO={:?} RLIMIT_MEMLOCK={:?} kB",
+        r.rtprio_limit, r.memlock_limit_kb
+    );
     for t in &r.threads {
         if t.policy == "FIFO" || t.policy == "RR" {
             println!("RT thread: {} {}/{}", t.comm, t.policy, t.rt_prio);
         }
     }
-    if !r.threads.iter().any(|t| t.policy == "FIFO" || t.policy == "RR") {
+    if !r
+        .threads
+        .iter()
+        .any(|t| t.policy == "FIFO" || t.policy == "RR")
+    {
         println!("WARNING: no real-time thread. rtkit denied or module-rt not loaded.");
     }
-    println!("{:<10} {:>8} {:>9} {:>9} {:>10} {:>7} {:>7} {:>6} {:>5} {:>5}  state",
-        "stream", "calls", "avg µs", "max µs", "budget µs", "max %", "frames", "under", "over", "");
+    println!(
+        "{:<10} {:>8} {:>9} {:>9} {:>10} {:>7} {:>7} {:>6} {:>5} {:>5}  state",
+        "stream", "calls", "avg µs", "max µs", "budget µs", "max %", "frames", "under", "over", ""
+    );
     for s in &r.streams {
-        println!("{:<10} {:>8} {:>9.1} {:>9.1} {:>10.0} {:>7.1} {:>7} {:>6} {:>5} {:>5}  {}",
-            s.name, s.perf.calls, s.perf.avg_us, s.perf.max_us, s.budget_us, s.max_percent_of_budget,
-            s.perf.frames_per_call, s.perf.underruns, s.perf.overruns, "", s.state);
+        println!(
+            "{:<10} {:>8} {:>9.1} {:>9.1} {:>10.0} {:>7.1} {:>7} {:>6} {:>5} {:>5}  {}",
+            s.name,
+            s.perf.calls,
+            s.perf.avg_us,
+            s.perf.max_us,
+            s.budget_us,
+            s.max_percent_of_budget,
+            s.perf.frames_per_call,
+            s.perf.underruns,
+            s.perf.overruns,
+            "",
+            s.state
+        );
     }
     for e in &r.errors {
         println!("error: {e}");

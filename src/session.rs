@@ -4,19 +4,27 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::Path, sync::atomic::Ordering::Relaxed};
 
-#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
     layout: Option<crate::layout::Layout>,
     routes: BTreeMap<String, String>,
     strips: BTreeMap<String, Strip>,
     monitor_db: f32,
+    strip_width: u32,
+    shortcuts: bool,
+    mic_mute: bool,
+    ptt: bool,
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Strip {
     gain_db: f32,
     muted: bool,
+    #[serde(default)]
+    fx: crate::effects::Fx,
+    #[serde(default)]
+    position: Option<[f32; 2]>,
     #[serde(default)]
     main: bool,
     #[serde(default)]
@@ -43,6 +51,10 @@ impl Session {
             layout: Some(graph.layout()),
             routes: shared.routes.lock().unwrap().clone(),
             monitor_db: shared.monitor_gain_db.load(),
+            strip_width: shared.strip_width.load(Relaxed),
+            shortcuts: shared.shortcuts.load(Relaxed),
+            mic_mute: shared.mic_mute.load(Relaxed),
+            ptt: shared.ptt.load(Relaxed),
             ..Default::default()
         };
         for ch in &graph.channels {
@@ -51,6 +63,8 @@ impl Session {
                 Strip {
                     gain_db: ch.gain_db.load(),
                     muted: ch.muted.load(Relaxed),
+                    fx: ch.fx.load(),
+                    position: *ch.position.lock().unwrap(),
                     main: false,
                     stream: false,
                 },
@@ -93,6 +107,8 @@ impl Session {
             if let Some(s) = self.strips.get(&ch.node_name) {
                 ch.gain_db.store(s.gain_db.clamp(-60., 12.));
                 ch.muted.store(s.muted, Relaxed);
+                ch.fx.store(s.fx);
+                *ch.position.lock().unwrap() = s.position;
                 if self.layout.is_none() {
                     let src = if ch.node_name == "voicemeter.mic" {
                         "voicemeter.mic-in"
@@ -116,6 +132,10 @@ impl Session {
         Ok(graph)
     }
     pub fn apply_settings(&self, shared: &Shared) {
+        shared.strip_width.store(self.strip_width, Relaxed);
+        shared.shortcuts.store(self.shortcuts, Relaxed);
+        shared.mic_mute.store(self.mic_mute, Relaxed);
+        sh_ptt(shared, self.ptt);
         *shared.routes.lock().unwrap() = self.routes.clone();
         shared
             .monitor_gain_db
@@ -267,6 +287,7 @@ mod tests {
         ch.muted.store(true, Relaxed);
         ch.gain_db.store(-11.);
         shared.monitor_gain_db.store(-14.);
+        shared.strip_width.store(92, Relaxed);
         shared.routes.lock().unwrap().insert(
             "Stream/Output/Audio|Player".into(),
             "voicemeter.game".into(),
@@ -409,4 +430,103 @@ mod tests {
         layout.remove("voicemeter.browser");
         layout.validate().unwrap();
     }
+}
+
+impl Session {
+    /// Transfer live controls only. Layout changes go through engine::install.
+    /// Comparing against the sending window's previous frame preserves changes
+    /// made by the tray or a shortcut while that window was rendering.
+    pub fn controls(&self, shared: &Shared, previous: Option<&Session>) -> Result<bool> {
+        let layout = self.layout.as_ref().context("Missing live layout")?;
+        let graph = shared.graph.lock().unwrap();
+        anyhow::ensure!(
+            layout
+                .ports
+                .iter()
+                .eq(graph.channels.iter().map(|c| &c.port)),
+            "Layout changed"
+        );
+        for ch in &graph.channels {
+            let id = &ch.node_name;
+            let Some(strip) = self.strips.get(id) else {
+                continue;
+            };
+            let old = previous.and_then(|s| s.strips.get(id));
+            if old.is_none_or(|o| o.gain_db != strip.gain_db) {
+                ch.gain_db.store(strip.gain_db.clamp(-60., 12.));
+            }
+            if old.is_none_or(|o| o.muted != strip.muted) {
+                ch.muted.store(strip.muted, Relaxed);
+            }
+            if old.is_none_or(|o| o.fx != strip.fx) {
+                ch.fx.store(strip.fx);
+            }
+            if old.is_none_or(|o| o.position != strip.position) {
+                *ch.position.lock().unwrap() = strip.position;
+            }
+        }
+        for (key, flag) in &graph.edges {
+            let on = layout.sends.contains(key);
+            if previous
+                .and_then(|s| s.layout.as_ref())
+                .is_none_or(|l| l.sends.contains(key) != on)
+            {
+                flag.store(on, Relaxed);
+            }
+        }
+        let routes = previous.is_none_or(|s| s.routes != self.routes);
+        if routes {
+            *shared.routes.lock().unwrap() = self.routes.clone();
+        }
+        if previous.is_none_or(|s| s.monitor_db != self.monitor_db) {
+            shared
+                .monitor_gain_db
+                .store(self.monitor_db.clamp(-60., 12.));
+        }
+        if previous.is_none_or(|s| s.strip_width != self.strip_width) {
+            shared.strip_width.store(self.strip_width, Relaxed);
+        }
+        if previous.is_none_or(|s| s.shortcuts != self.shortcuts) {
+            shared.shortcuts.store(self.shortcuts, Relaxed);
+        }
+        if previous.is_none_or(|s| s.mic_mute != self.mic_mute) {
+            shared.mic_mute.store(self.mic_mute, Relaxed);
+        }
+        if previous.is_none_or(|s| s.ptt != self.ptt) {
+            sh_ptt(shared, self.ptt);
+        }
+        Ok(routes)
+    }
+}
+
+fn sh_ptt(shared: &Shared, enabled: bool) {
+    if shared.ptt.swap(enabled, Relaxed) != enabled {
+        shared.talk_blocked.store(enabled, Relaxed);
+    }
+}
+
+#[test]
+fn window_updates_do_not_undo_shortcuts() {
+    let sh = Shared::new(&Default::default());
+    let prev = Session::current(&sh);
+    let mut next = prev.clone();
+    next.strip_width = 92;
+    next.ptt = true;
+    crate::service::handle(&sh, crate::service::Action::Mute);
+    next.controls(&sh, Some(&prev)).unwrap();
+    let mic = sh
+        .all_channels()
+        .into_iter()
+        .find(|c| c.port.kind == crate::layout::Kind::Capture)
+        .unwrap();
+    assert!(sh.mic_mute.load(Relaxed));
+    assert!(!mic.muted.load(Relaxed));
+    mic.muted.store(true, Relaxed);
+    assert!(sh.talk_blocked.load(Relaxed));
+    crate::service::handle(&sh, crate::service::Action::TalkStart);
+    assert!(!sh.talk_blocked.load(Relaxed));
+    crate::service::handle(&sh, crate::service::Action::Mute);
+    assert!(!sh.mic_mute.load(Relaxed));
+    assert!(mic.muted.load(Relaxed));
+    assert_eq!(sh.strip_width.load(Relaxed), 92);
 }

@@ -37,7 +37,16 @@ cat > mix.session.json <<'JSON'
 {"routes":{"Stream/Output/Audio|TestPlayer":"voicemeter.game"},
  "strips":{"voicemeter.game":{"gain_db":0,"muted":false,"main":false,"stream":true}}}
 JSON
-"$cd_root/target/debug/mixwire" --config mix.toml --headless --duration 5 >report &
+bin="$cd_root/target/debug/mixwire"
+if [[ ${MIXWIRE_BACKGROUND_TEST:-0} == 1 ]]; then
+    unset WAYLAND_DISPLAY
+    Xvfb -displayfd 3 -screen 0 1280x760x24 -nolisten tcp 3>display &
+    for _ in {1..50}; do [[ -s display ]] && break; sleep .1; done
+    export DISPLAY=":$(cat display)"
+    "$bin" --config mix.toml --engine >report &
+else
+    "$bin" --config mix.toml --headless --duration 5 >report &
+fi
 mixer=$!
 sleep 1
 if pw-link -l | grep -q voicemeter.mic-in; then
@@ -53,11 +62,28 @@ pw-record --target voicemeter.stream --rate 48000 --channels 2 --format f32 --ra
 rec=$!
 sleep .3
 perl -e 'print pack("f*",0.125,-0.25) x 48000' >signal
+if [[ ${MIXWIRE_BACKGROUND_TEST:-0} == 1 ]]; then
+    status=$("$bin" --control status)
+    node=$(pw-cli info voicemeter.game | grep 'object.serial')
+    "$bin" --config mix.toml >window.log 2>&1 &
+    window=$!
+    sleep 1
+fi
 for i in 1 2; do
     pw-play -P '{ application.name = TestPlayer node.name = TestPlayer }' --rate 48000 --channels 2 --format f32 --raw - <signal &
     player=$!
     sleep .5
     pw-link -l | grep -A2 'TestPlayer:output_FL' | grep voicemeter.game
+    if [[ ${MIXWIRE_BACKGROUND_TEST:-0} == 1 ]]; then
+        kill "$window"
+        wait "$window" || true
+        [[ $("$bin" --control status) == "$status" ]]
+        [[ $(pw-cli info voicemeter.game | grep 'object.serial') == "$node" ]]
+        if [[ $i == 1 ]]; then
+            "$bin" --config mix.toml >>window.log 2>&1 &
+            window=$!
+        fi
+    fi
     wait "$player"
 done
 kill -INT "$rec"
@@ -67,6 +93,13 @@ perl -e 'local $/; my @s=unpack("f*",<>); my $n=0;
         $n++ if abs($s[$i]-.125)<.001 && abs($s[$i+1]+.25)<.001;
     }
     print "$n matching stereo frames\n"; die "missing audio" if $n<60000' capture
+if [[ ${MIXWIRE_BACKGROUND_TEST:-0} == 1 ]]; then
+    "$bin" --control mute
+    "$bin" --control volume-down
+    sleep .6
+    grep '"mic_mute": true' mix.session.json
+    "$bin" --control stop
+fi
 wait "$mixer"
 cat report
 if grep -q "^error:" report; then exit 1; fi

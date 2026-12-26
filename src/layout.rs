@@ -207,6 +207,8 @@ impl Graph {
                 if let Some(old) = old {
                     ch.gain_db.store(old.gain_db.load());
                     ch.muted.store(old.muted.load(Relaxed), Relaxed);
+                    ch.fx.store(old.fx.load());
+                    *ch.position.lock().unwrap() = *old.position.lock().unwrap();
                 }
                 ch
             };
@@ -282,4 +284,63 @@ mod tests {
             .insert(("voicemeter.desk".into(), "voicemeter.desk".into()));
         assert!(layout.validate().is_err());
     }
+}
+
+impl Layout {
+    /// Move among visible peers without moving hidden or unrelated ports.
+    pub fn move_strip(&mut self, id: &str, delta: isize) -> bool {
+        let Some(src) = self.ports.iter().find(|p| p.id == id && p.enabled) else {
+            return false;
+        };
+        let indexes: Vec<_> = self
+            .ports
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (p.kind == src.kind && p.enabled).then_some(i))
+            .collect();
+        let from = indexes
+            .iter()
+            .position(|&i| self.ports[i].id == id)
+            .unwrap();
+        let to = from.saturating_add_signed(delta).min(indexes.len() - 1);
+        if from < to {
+            for i in from..to {
+                self.ports.swap(indexes[i], indexes[i + 1]);
+            }
+        } else {
+            for i in (to..from).rev() {
+                self.ports.swap(indexes[i], indexes[i + 1]);
+            }
+        }
+        from != to
+    }
+}
+
+#[test]
+fn move_keeps_live_channels_and_sends() {
+    let mut layout = Layout::starter(&Default::default());
+    let first = Graph::build(&layout, &Graph::default());
+    let game = first
+        .active()
+        .find(|x| x.node_name == "voicemeter.game")
+        .unwrap();
+    game.fx.store(crate::effects::Fx {
+        limit: -8,
+        ..Default::default()
+    });
+    let original = layout.clone();
+    assert!(!layout.move_strip(&game.node_name, -1));
+    assert!(layout.move_strip(&game.node_name, 2));
+    let moved = Graph::build(&layout, &first);
+    assert!(Arc::ptr_eq(
+        moved
+            .active()
+            .filter(|x| x.port.kind == Kind::PlaybackBus)
+            .nth(2)
+            .unwrap(),
+        game
+    ));
+    assert_eq!(moved.layout().sends, original.sends);
+    assert!(layout.move_strip(&game.node_name, -2));
+    assert!(layout == original);
 }

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MixWire
+Comment=Mix and route PipeWire audio
+Exec=mixwire
+Icon=io.github.ejb1123.MixWire
+Categories=AudioVideo;Audio;Mixer;
+Terminal=false
+StartupWMClass=io.github.ejb1123.MixWire

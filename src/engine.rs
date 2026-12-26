@@ -125,6 +125,7 @@ struct Data {
     block: Vec<f32>,
     tmp: Vec<f32>,
     chain: Option<MicChain>,
+    rack: crate::effects::Rack,
     sends: Audio<SendTap>,
     receives: Audio<ReceiveTap>,
 }
@@ -185,6 +186,7 @@ fn connect(
         ch: ch.clone(),
         block: vec![0.; MAX_BLOCK * 2],
         tmp: vec![0.; MAX_BLOCK * 2],
+        rack: crate::effects::Rack::new(cfg.rate as f32),
         chain: p
             .process
             .then(|| MicChain::new(cfg.dsp.chain_params(), cfg.rate as f32)),
@@ -529,6 +531,8 @@ pub fn run(cfg: Config, shared: Arc<Shared>, rx: pw::channel::Receiver<Command>)
                         for (ch, old) in next.channels.iter().zip(&saved.channels) {
                             ch.gain_db.store(old.gain_db.load());
                             ch.muted.store(old.muted.load(Relaxed), Relaxed);
+                            ch.fx.store(old.fx.load());
+                            *ch.position.lock().unwrap() = *old.position.lock().unwrap();
                         }
                         for (key, edge) in &next.edges {
                             edge.store(saved.edges[key].load(Relaxed), Relaxed);
@@ -631,6 +635,13 @@ fn capture(stream: &StreamRef, d: &mut Data) {
             *dest = *src * gain;
         }
     }
+    d.rack.run(block, 2, d.ch.fx.load());
+    if d.ch.muted.load(Relaxed)
+        || (d.ch.port.kind == Kind::Capture
+            && (d.shared.talk_blocked.load(Relaxed) || d.shared.mic_mute.load(Relaxed)))
+    {
+        block.fill(0.);
+    }
     d.ch.peak.fetch_max_nonneg(block_peak(block));
     let now = d.shared.now_ns();
     for tap in &mut d.sends.active {
@@ -696,6 +707,10 @@ fn playback(stream: &StreamRef, d: &mut Data) {
         for (v, s) in out.iter_mut().zip(mix) {
             *v = *s * gain;
         }
+    }
+    d.rack.run(out, stride / 4, d.ch.fx.load());
+    if d.ch.muted.load(Relaxed) {
+        out.fill(0.);
     }
     d.ch.peak.fetch_max_nonneg(block_peak(out));
     let chunk = data.chunk_mut();

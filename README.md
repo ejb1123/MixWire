@@ -27,7 +27,46 @@ cargo test             # DSP unit tests
 cargo bench            # criterion micro-benchmarks for the DSP chain and mixer
 ```
 
-GUI: drag faders, double-click a fader for unity, MUTE and 0 buttons per strip, "reset" clears perf counters.
+Run `mixwire` to open the mixer. The first window starts a background engine. Closing or relaunching the window leaves the same PipeWire streams running. Use **Desktop → Stop audio and quit** to disconnect them. The TUI and headless benchmark run standalone and require the engine to be stopped first.
+
+### Background audio and shortcuts
+
+**Desktop** lets you opt in to login startup, global shortcuts and push to talk. On desktops with a StatusNotifier tray, use the icon to reopen the window, mute hardware inputs, adjust hardware outputs or stop the engine. Global shortcuts require a working GlobalShortcuts desktop portal. The Desktop panel shows the assignments the portal returns.
+
+The suggested bindings are Ctrl+Alt+M for global microphone mute, Ctrl+Alt+Up/Down for output gain and Ctrl+Alt+Space to talk. Set up a working Talk binding before enabling push to talk. It starts closed and gates every hardware input. Individual strip mutes and global mute take priority. Virtual playback inputs remain audible.
+
+For desktops with custom key bindings, use these commands. Bind Talk to both press and release.
+
+```sh
+mixwire --engine                 # run without opening a window
+mixwire --control status
+mixwire --control mute           # preserve individual mute switches
+mixwire --control volume-up      # +1 dB on hardware outputs
+mixwire --control volume-down
+mixwire --control talk-start     # key press
+mixwire --control talk-end       # key release
+mixwire --control stop
+```
+
+The engine stores changes in the session file and accepts local commands through a Unix socket in your private `XDG_RUNTIME_DIR`. One engine can run per runtime directory. Stop it before switching to a different `--config` file.
+
+### Channel effects
+
+Open **… → Effects** on a strip or select a graph card and click **Effects**. The rack starts bypassed. Adjust the three EQ bands by up to 12 dB. Noise reduction attenuates quiet bands below a threshold. Gate, compressor and peak limiter use dB thresholds, with zero disabling each effect. Place the EQ before or after compression. The limiter runs last. The original microphone processing in the device configuration remains independent. Use **Reset effects** to clear the rack.
+
+### Linux packages
+
+Run `nix build` and launch `./result/bin/mixwire` for the Nix package. For x86-64 AppImage and Flatpak builds, run the following from the project root with Cargo, PipeWire development files, patchelf, squashfs-tools, curl and Flatpak installed.
+
+```sh
+CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release --locked
+bash packaging/build.sh
+(cd target/dist && sha256sum -c SHA256SUMS)
+```
+
+The AppImage uses the host PipeWire libraries and requires a glibc version compatible with the build host. The Flatpak targets Freedesktop Platform 26.08, uses its own config directory and requests access to the PipeWire socket for routing and capture. Use desktop startup settings for Flatpak autostart. Host WirePlumber policy installation is for native builds. Set `CHECK_FLATPAK=1` to smoke-test the packaged executable with an installed runtime.
+
+The Linux packages workflow builds downloadable artifacts on manual dispatch. Pushing a version tag matching `v*` additionally creates a GitHub release with both packages and SHA-256 checksums.
 
 ### Set Linux sound defaults
 
@@ -42,7 +81,7 @@ Tested on PipeWire 1.6.11 and WirePlumber 0.5.19 with the standard user sockets.
 1. Under **Routing → Mixer-only microphones → Setup**, click **Install user policy**. Sign out and back in to load both services with the new configuration. Installation alone leaves the mode off.
 2. Choose a virtual output as **System microphone**. Check its sends first. Anyone recording this mix can hear every connected input.
 3. Click **Enable** and check for the green **On** label. Ordinary PipeWire clients and PulseAudio apps using pipewire-pulse see the mixer's recording devices. WirePlumber redirects managed capture requests for other microphones to the selected mix. Apps may still pick another mixer output. Restart an app if it caches its device list.
-4. **Turn off** restores visibility immediately. The mode lasts only while the selected node exists. Closing or crashing the mixer, removing the output or recreating it can restore direct mic access, even for an ongoing recording. Check the indicator again after layout changes. This setting is deliberately excluded from saved mixes.
+4. **Turn off** restores visibility immediately. The mode lasts only while the selected node exists. Stopping the engine, an engine crash, removing the output or recreating it can restore direct mic access, even for an ongoing recording. Check the indicator again after layout changes. This setting is deliberately excluded from saved mixes.
 
 This is a routing convenience. Direct ALSA access, privileged clients, custom links, sandbox policies and manager connections are outside the tested scope. Do not rely on this mode as a privacy mute.
 
@@ -56,11 +95,15 @@ After building, run `nix develop --command bash tests/mixer-only.sh` to exercise
 
 ### Route and save a mix
 
+Open **Strips** in the Mixer toolbar to adjust all channel widths. **Auto** fits the window between 88 and 144 px and centers the strips on wider screens, **Slim** sets 88 px, and **Normal** sets 144 px. Use the slider for a custom width from 88 to 220 px. The width saves with your mix. Hover a shortened name to read it in full.
+
 Hover an input strip to highlight its destinations, or an output strip to see its contributing inputs. Hover a send button to trace the same destination across the mixer. A filled dot means the send is connected.
 
-**Graph** shows the same routes as **Mixer** and **Patchbay**. Drag an input to an output to connect them, or click the two channels in either order to toggle the route. Click a cable to disconnect it. Escape cancels a pending selection. Changes affect audio immediately and autosave with the mix.
+**Graph** shows the same routes as **Mixer** and **Patchbay**. Drag cards to reposition them and use **Auto arrange** to reset their positions. Select a card to assign a running app or hardware device. Apps sharing the same name and direction share one rule. Drag between the round sockets to connect channels, or click the two channels in either order to toggle the route. Click a cable to disconnect it. Escape cancels a pending selection. Changes affect audio immediately and autosave with the mix.
 
 Each graph channel shows its live post-fader peak in dBFS. The white marker holds the recent peak for 1.5 seconds. The fixed tick marks 0 dBFS. Idle means the channel is not processing audio blocks.
+
+Drag a strip name left or right within its section, or use **… → Move left** or **Move right**. The order saves with the layout. Links, effects and levels stay with the strip.
 
 Click **+** in a mixer section to add a strip. Double-click its name, type a new name and press Enter to save or Escape to cancel. Right-click the name or open **…** to rename or remove a strip.
 
@@ -76,7 +119,7 @@ The mixer reads left to right. **Hardware inputs** capture from microphones or i
 
 Rules use device node names and resolve new object serials as streams or devices reappear. While a device is missing, WirePlumber controls fallback. A PipeWire daemon restart requires relaunching the mixer. The TUI controls levels and mutes. Edit sends and save in the GUI.
 
-Run `cargo build --locked` then `bash tests/pipewire.sh` for a private PipeWire/WirePlumber graph test. It requires the PipeWire CLI tools, WirePlumber 0.5, dbus-run-session and Perl.
+Run `cargo build --locked` then `bash tests/pipewire.sh` for a private PipeWire/WirePlumber graph test. It requires the PipeWire CLI tools, WirePlumber 0.5, dbus-run-session and Perl. Run `MIXWIRE_BACKGROUND_TEST=1 bash tests/pipewire.sh` with Xvfb installed to exercise window restarts, stable node identity and shortcut persistence.
 
 TUI keys: `↑/↓` select strip, `←/→` gain ±1 dB (`shift` ±6), `0` unity, `m` mute,
 `r` reset perf counters, `q` quit.
@@ -160,7 +203,10 @@ The mixer uses Linux scheduling and memory locking without a custom kernel modul
 src/
   main.rs       CLI, headless report
   config.rs     TOML config
-  shared.rs     lock-free state shared between the RT thread and UI (atomics, perf counters)
+  service.rs    Background engine, local commands and window synchronization
+  desktop.rs    Tray, shortcuts and login startup
+  effects.rs    Per-channel rack and controls
+  shared.rs     Channel state, atomics and performance counters
   engine.rs     PipeWire streams and real-time audio callbacks
   layout.rs     Device definitions and routing graph
   session.rs    Saved mixes and app routing

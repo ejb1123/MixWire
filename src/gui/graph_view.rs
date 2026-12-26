@@ -110,18 +110,21 @@ pub(super) fn show(ui: &mut egui::Ui, gui: &mut Gui) {
     if selected.is_none() {
         gui.graph_selection = None;
     }
-    ui.horizontal(|ui|{
+    ui.horizontal_wrapped(|ui|{
         ui.heading("Signal graph");
+        if ui.button("Auto arrange").clicked(){for ch in graph.active(){*ch.position.lock().unwrap()=None;}}
         ui.add_space(12.);
         if let Some(ch)=selected {
             ui.colored_label(color(ch.port.kind),&ch.name);
-            ui.label(if ch.port.kind.input(){"Choose an output"}else{"Choose an input"});
+            strip_picker(ui,ch,&gui.shared,&gui.tx,165.);
+            if ui.button("Effects…").clicked(){gui.fx_panel=Some(ch.node_name.clone());}
+            ui.weak(if ch.port.kind.input(){"Choose an output"}else{"Choose an input"});
             if ui.button("Cancel").clicked() {gui.graph_selection=None;}
         }else{
-            ui.weak("Drag between channels or click a pair to toggle a route. Click a cable to disconnect.");
+            ui.weak("Drag cards to move. Drag sockets to connect. Click a card to edit or a cable to disconnect.");
         }
     });
-    if inputs.is_empty() || outputs.is_empty() {
+    if inputs.is_empty() && outputs.is_empty() {
         ui.label("Add at least one input and one output to create a route.");
         if ui.button("Open mixer").clicked() {
             gui.view = View::Mixer;
@@ -168,34 +171,79 @@ pub(super) fn show(ui: &mut egui::Ui, gui: &mut Gui) {
                     } else {
                         bounds.right() - node_width
                     };
-                    let rect = Rect::from_min_size(
+                    let mut rect = Rect::from_min_size(
                         Pos2::new(x, top + (index as f32 + 0.5) * step - h * 0.5),
                         Vec2::new(node_width, h),
                     );
+                    let span = (bounds.size() - rect.size()).max(Vec2::splat(1.));
+                    let mut position = ch.position.lock().unwrap();
+                    if let Some([x, y]) = *position {
+                        rect = Rect::from_min_size(
+                            bounds.min + span * Vec2::new(x.clamp(0., 1.), y.clamp(0., 1.)),
+                            rect.size(),
+                        );
+                    }
+                    let id = ui.scope_id().with(&ch.node_name);
+                    let mut body = rect;
+                    if left {
+                        body.max.x -= 13.;
+                    } else {
+                        body.min.x += 13.;
+                    }
+                    let r = ui
+                        .interact(body, id, Sense::click_and_drag())
+                        .on_hover_cursor(egui::CursorIcon::Grab);
+                    if r.dragged() {
+                        let v = (rect.min - bounds.min + r.drag_delta())
+                            .max(Vec2::ZERO)
+                            .min(span);
+                        rect = Rect::from_min_size(bounds.min + v, rect.size());
+                        *position = Some([v.x / span.x, v.y / span.y]);
+                    }
+                    drop(position);
                     let socket = if left {
                         rect.right_center()
                     } else {
                         rect.left_center()
                     };
-                    let r = ui
+                    let pin = ui
                         .interact(
-                            rect.expand(8.),
-                            ui.scope_id().with(&ch.node_name),
+                            Rect::from_center_size(socket, Vec2::splat(26.)),
+                            id.with("pin"),
                             Sense::click_and_drag(),
                         )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        .on_hover_cursor(egui::CursorIcon::Crosshair);
                     if pointer.is_some_and(|p| rect.expand(7.).contains(p)) {
                         hover = Some(ch);
                     }
-                    if r.clicked() {
+                    if r.clicked() || pin.clicked() {
                         click = Some(ch);
                     }
-                    if r.dragged() {
+                    if pin.dragged() {
                         drag = Some(ch);
                     }
-                    if r.drag_stopped() {
+                    if pin.drag_stopped() {
                         released = Some(ch);
                     }
+                    r.context_menu(|ui| {
+                        strip_picker(ui, ch, &gui.shared, &gui.tx, 190.);
+                        if ui.button("Effects…").clicked() {
+                            gui.fx_panel = Some(ch.node_name.clone());
+                            ui.close();
+                        }
+                        if ui.button("Reset position").clicked() {
+                            *ch.position.lock().unwrap() = None;
+                            ui.close();
+                        }
+                    });
+                    r.on_hover_ui(|ui| {
+                        ui.strong(&ch.name);
+                        ui.label(peers(ch, &gui.shared));
+                        let fx = ch.fx.load();
+                        if fx.enabled() {
+                            ui.label(fx.labels().join(" → "));
+                        }
+                    });
                     cards.push((ch, rect, socket));
                 }
             }
@@ -291,7 +339,11 @@ pub(super) fn show(ui: &mut egui::Ui, gui: &mut Gui) {
                     egui::StrokeKind::Inside,
                 );
                 let title = painter.layout(
-                    ch.name.clone(),
+                    if ch.fx.load().enabled() {
+                        format!("FX · {}", ch.name)
+                    } else {
+                        ch.name.clone()
+                    },
                     FontId::proportional(16.),
                     TEXT,
                     rect.width() - 32.,

@@ -1,5 +1,5 @@
 //! Native GUI (egui/eframe): console-style strips with painted meters and faders,
-//! plus the live RT performance panel. Reads the same lock-free state as the TUI.
+//! plus the live RT performance panel. The engine owns the audio callbacks.
 
 use anyhow::{anyhow, Result};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -9,13 +9,13 @@ use std::time::{Duration, Instant};
 
 use crate::dsp::lin_to_db;
 use crate::engine::Command;
-use crate::perf::{self, CpuSampler};
+
 use crate::shared::{Channel, NodeInfo, Shared};
 
 use crate::layout::{Graph, Kind, Layout};
 use crate::session::Session;
 mod graph_view;
-type CommandSender = pipewire::channel::Sender<Command>;
+type CommandSender = std::sync::mpsc::Sender<Command>;
 
 const METER_FLOOR_DB: f32 = -60.0;
 const METER_CEIL_DB: f32 = 12.0;
@@ -119,6 +119,10 @@ struct StripEditor {
     error: String,
     submit: bool,
     reveal: Option<String>,
+    reorder: Option<(String, isize)>,
+    start_drag: Option<String>,
+    fx: Option<String>,
+    neighbors: [bool; 2],
 }
 impl StripEditor {
     fn begin(&mut self, action: MixerEdit, name: &str) {
@@ -178,12 +182,23 @@ impl StripEditor {
             let title = ui
                 .add_sized(
                     [width - 34., 24.],
-                    egui::Label::new(RichText::new(&ch.name).strong().size(15.))
-                        .selectable(false)
-                        .truncate()
-                        .sense(Sense::click()),
+                    egui::Label::new(RichText::new(&ch.name).strong().size(if width < 115. {
+                        12.5
+                    } else {
+                        15.
+                    }))
+                    .selectable(false)
+                    .truncate()
+                    .sense(Sense::click_and_drag()),
                 )
-                .on_hover_text("Double-click to rename • Right-click for options");
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text(format!(
+                    "{}\nDrag to reorder • Double-click to rename • Right-click for options",
+                    ch.name
+                ));
+            if title.drag_started() {
+                self.start_drag = Some(id.clone());
+            }
             if title.double_clicked() {
                 self.begin(MixerEdit::Rename(id.clone()), &ch.name);
             }
@@ -205,6 +220,20 @@ impl StripEditor {
                     }
                     ui.separator();
                 }
+                if ui.button("Effects…").clicked() {
+                    self.fx = Some(id.clone());
+                    ui.close();
+                }
+                for (i, label) in ["← Move left", "Move right →"].iter().enumerate() {
+                    if ui
+                        .add_enabled(self.neighbors[i], egui::Button::new(*label))
+                        .clicked()
+                    {
+                        self.reorder = Some((id.clone(), if i == 0 { -1 } else { 1 }));
+                        ui.close();
+                    }
+                }
+                ui.separator();
                 if ui.button("Rename").clicked() {
                     self.begin(MixerEdit::Rename(id.clone()), &ch.name);
                     ui.close();
@@ -217,7 +246,7 @@ impl StripEditor {
             title.context_menu(&mut options);
             ui.menu_button(RichText::new("…").strong(), options)
                 .response
-                .on_hover_text("Rename or remove");
+                .on_hover_text("Effects, move, rename or remove");
         });
     }
 }
@@ -358,6 +387,78 @@ fn mixer_edit_bar(ui: &mut egui::Ui, gui: &mut Gui, graph: &Graph) {
     }
 }
 
+const MIN_STRIP: u32 = 88;
+const NORMAL_STRIP: u32 = 144;
+const MAX_STRIP: u32 = 220;
+const STRIP_GAP: f32 = 6.;
+const GROUP_GAP: f32 = 8.;
+
+fn strip_layout(gui: &Gui, available: f32) -> (f32, f32) {
+    let count: usize = Kind::ALL
+        .iter()
+        .map(|kind| {
+            gui.strips
+                .iter()
+                .filter(|strip| strip.ch.port.kind == *kind)
+                .count()
+                .max(1)
+        })
+        .sum();
+    strip_geometry(count, available, gui.shared.strip_width.load(Relaxed))
+}
+
+fn strip_geometry(count: usize, available: f32, preferred: u32) -> (f32, f32) {
+    let gaps = STRIP_GAP * (count - 1) as f32 + GROUP_GAP * (Kind::ALL.len() - 1) as f32;
+    let width = if preferred == 0 {
+        ((available - gaps) / count as f32)
+            .floor()
+            .clamp(MIN_STRIP as f32, NORMAL_STRIP as f32)
+    } else {
+        preferred.clamp(MIN_STRIP, MAX_STRIP) as f32
+    };
+    let inset = ((available - gaps - width * count as f32) * 0.5)
+        .floor()
+        .max(0.);
+    (width, inset)
+}
+
+#[test]
+fn automatic_strips_stop_growing_at_normal_width() {
+    assert_eq!(strip_geometry(7, 900., 0), (120., 0.));
+    assert_eq!(strip_geometry(7, 2500., 0), (144., 716.));
+    assert_eq!(strip_geometry(13, 850., 0), (88., 0.));
+    assert_eq!(strip_geometry(7, 2500., 190).0, 190.);
+}
+
+fn strip_width_menu(ui: &mut egui::Ui, gui: &Gui) {
+    let (current, _) = strip_layout(gui, ui.ctx().content_rect().width() - 28.);
+    ui.menu_button("Strips", |ui| {
+        ui.set_min_width(220.);
+        ui.spacing_mut().button_padding.x = 6.;
+        let pref = &gui.shared.strip_width;
+        let width = pref.load(Relaxed);
+        ui.strong("Channel width");
+        ui.horizontal(|ui| {
+            for (name, value) in [("Auto", 0), ("Slim", MIN_STRIP), ("Normal", NORMAL_STRIP)] {
+                if ui.selectable_label(width == value, name).clicked() {
+                    pref.store(value, Relaxed);
+                    ui.close();
+                }
+            }
+        });
+        let mut custom = current as u32;
+        ui.spacing_mut().slider_width = 155.;
+        if ui
+            .add(egui::Slider::new(&mut custom, MIN_STRIP..=MAX_STRIP).suffix(" px"))
+            .changed()
+        {
+            pref.store(custom, Relaxed);
+        }
+    })
+    .response
+    .on_hover_text("Adjust channel width");
+}
+
 fn mixer(ui: &mut egui::Ui, gui: &mut Gui) {
     let graph = gui.shared.graph.lock().unwrap().clone();
     if gui.adding.is_some() {
@@ -365,21 +466,8 @@ fn mixer(ui: &mut egui::Ui, gui: &mut Gui) {
         return;
     }
     mixer_edit_bar(ui, gui, &graph);
-    let groups = Kind::ALL.len();
-    let count: usize = Kind::ALL
-        .iter()
-        .map(|k| {
-            gui.strips
-                .iter()
-                .filter(|s| s.ch.port.kind == *k)
-                .count()
-                .max(1)
-        })
-        .sum();
-    let gap = 8.;
-    let width = ((ui.available_width() + gap - 12. * (groups - 1) as f32) / count as f32 - gap)
-        .floor()
-        .max(143.);
+    let gap = STRIP_GAP;
+    let (width, inset) = strip_layout(gui, ui.available_width());
     let size = Vec2::new(width, (ui.available_height() - 58.).max(1.));
     egui::ScrollArea::horizontal()
         .id_salt("console")
@@ -387,11 +475,12 @@ fn mixer(ui: &mut egui::Ui, gui: &mut Gui) {
             let mut trace = RouteTrace::default();
             ui.spacing_mut().item_spacing = Vec2::new(gap, 6.);
             ui.horizontal_top(|ui| {
+                ui.add_space(inset);
                 let mut first = true;
                 for kind in Kind::ALL {
                     let n = gui.strips.iter().filter(|s| s.ch.port.kind == kind).count();
                     if !first {
-                        ui.add_space(12.);
+                        ui.add_space(GROUP_GAP);
                     }
                     first = false;
                     let group_width = (width + gap) * n.max(1) as f32 - gap;
@@ -405,10 +494,21 @@ fn mixer(ui: &mut egui::Ui, gui: &mut Gui) {
                             ui.painter()
                                 .rect_filled(rect, 4., color(kind).gamma_multiply(0.16));
                             ui.painter().text(
-                                rect.left_center() + Vec2::new(9., 0.),
+                                rect.left_center()
+                                    + Vec2::new(if group_width < 143. { 4. } else { 9. }, 0.),
                                 Align2::LEFT_CENTER,
-                                group_title(kind),
-                                FontId::proportional(if group_width < 165. { 12.5 } else { 15. }),
+                                if group_width < 143. {
+                                    group_title(kind).replace(' ', "\n")
+                                } else {
+                                    group_title(kind).to_owned()
+                                },
+                                FontId::proportional(if group_width < 110. {
+                                    10.5
+                                } else if group_width < 165. {
+                                    12.5
+                                } else {
+                                    15.
+                                }),
                                 color(kind),
                             );
                             let plus_rect = Rect::from_center_size(
@@ -430,8 +530,15 @@ fn mixer(ui: &mut egui::Ui, gui: &mut Gui) {
                                 if ui
                                     .add_sized(
                                         [group_width, 64.],
-                                        egui::Button::new(RichText::new("+ Add strip").color(DIM))
-                                            .fill(PANEL),
+                                        egui::Button::new(
+                                            RichText::new(if group_width < 110. {
+                                                "+ Add"
+                                            } else {
+                                                "+ Add strip"
+                                            })
+                                            .color(DIM),
+                                        )
+                                        .fill(PANEL),
                                     )
                                     .clicked()
                                 {
@@ -439,9 +546,13 @@ fn mixer(ui: &mut egui::Ui, gui: &mut Gui) {
                                 }
                             }
                             ui.horizontal_top(|ui| {
-                                for strip in
-                                    gui.strips.iter_mut().filter(|s| s.ch.port.kind == kind)
+                                for (index, strip) in gui
+                                    .strips
+                                    .iter_mut()
+                                    .filter(|s| s.ch.port.kind == kind)
+                                    .enumerate()
                                 {
+                                    gui.editor.neighbors = [index > 0, index + 1 < n];
                                     let name = strip.ch.node_name.clone();
                                     let response = ui.push_id(&name, |ui| {
                                         strip_ui(
@@ -472,8 +583,50 @@ fn mixer(ui: &mut egui::Ui, gui: &mut Gui) {
                     );
                 }
             });
+            if let Some(id) = &gui.editor.start_drag {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if let Some((src, _)) = trace.strips.iter().find(|(ch, _)| &ch.node_name == id) {
+                    let group: Vec<_> = trace
+                        .strips
+                        .iter()
+                        .filter(|(ch, _)| ch.port.kind == src.port.kind)
+                        .collect();
+                    let from = group
+                        .iter()
+                        .position(|(ch, _)| &ch.node_name == id)
+                        .unwrap();
+                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                        if let Some(to) = group.iter().position(|(_, r)| r.contains(pos)) {
+                            let r = group[to].1;
+                            let x = if from < to { r.right() } else { r.left() };
+                            ui.painter().vline(
+                                x,
+                                r.y_range(),
+                                Stroke::new(3., color(src.port.kind)),
+                            );
+                            if ui.input(|i| i.pointer.primary_released()) {
+                                gui.editor.reorder =
+                                    Some((id.clone(), to as isize - from as isize));
+                            }
+                        }
+                    }
+                }
+                if !ui.input(|i| i.pointer.primary_down()) {
+                    gui.editor.start_drag = None;
+                }
+            }
             trace.paint(ui, &graph);
         });
+    if let Some(id) = gui.editor.fx.take() {
+        gui.fx_panel = Some(id);
+    }
+    if let Some((id, delta)) = gui.editor.reorder.take() {
+        let mut layout = editable_layout(&graph, &gui.shared);
+        if layout.move_strip(&id, delta) {
+            gui.editor.reveal = Some(id);
+            apply(gui, layout, None);
+        }
+    }
 }
 
 struct Gui {
@@ -492,17 +645,18 @@ struct Gui {
     config_path: std::path::PathBuf,
     session_path: std::path::PathBuf,
     saved: Option<Instant>,
-    last_mix: Session,
-    next_save_check: Instant,
+    client: crate::service::Client,
+    offline: Option<String>,
+    fx_panel: Option<String>,
+    desktop_open: bool,
+    desktop_message: String,
     save_failed: bool,
     policy_installed: bool,
     policy_message: String,
     shared: Arc<Shared>,
     tx: CommandSender,
     strips: Vec<Strip>,
-    cpu: CpuSampler,
-    rt_summary: String,
-    last_probe: Instant,
+
     last_frame: Instant,
     gr_display_db: f32,
 }
@@ -510,7 +664,7 @@ struct Gui {
 impl Gui {
     fn new(
         shared: Arc<Shared>,
-        tx: CommandSender,
+        client: crate::service::Client,
         config_path: std::path::PathBuf,
         session_path: std::path::PathBuf,
         cc: &eframe::CreationContext<'_>,
@@ -537,8 +691,12 @@ impl Gui {
             config_path,
             session_path,
             saved: None,
-            last_mix: Session::current(&shared),
-            next_save_check: now,
+            tx: client.tx.clone(),
+            client,
+            offline: None,
+            fx_panel: None,
+            desktop_open: false,
+            desktop_message: String::new(),
             save_failed: false,
             policy_installed: crate::policy::installed(),
             policy_message: String::new(),
@@ -553,41 +711,43 @@ impl Gui {
                 })
                 .collect(),
             shared,
-            tx,
-            cpu: CpuSampler::new(),
-            rt_summary: perf::rt_summary(),
-            last_probe: now,
+
             last_frame: now,
             gr_display_db: 0.0,
         }
     }
 
-    fn save_mix(&mut self, force: bool) {
-        if self.adding.is_some() {
-            return;
-        }
-        match self
-            .last_mix
-            .save_changes(&self.shared, &self.session_path, force)
-        {
-            Ok(changed) => {
-                if changed {
+    fn sync(&mut self, force: bool) {
+        match self.client.sync(&self.shared, force) {
+            Ok((changed, saved)) => {
+                if changed && self.adding.is_none() {
+                    self.strips = self
+                        .shared
+                        .all_channels()
+                        .into_iter()
+                        .map(|ch| Strip {
+                            ch,
+                            level_db: METER_FLOOR_DB,
+                            hold_db: METER_FLOOR_DB,
+                            hold_since: Instant::now(),
+                        })
+                        .collect();
+                }
+                if saved {
                     self.saved = Some(Instant::now());
                 }
-                self.save_failed = false;
-            }
-            Err(err) => {
+                self.offline = None;
                 if !self.save_failed {
-                    self.shared.push_error(format!("Could not save mix: {err}"));
+                    if let Some(e) = &self.client.save_error {
+                        self.shared.push_error(e.clone());
+                    }
                 }
-                self.save_failed = true;
-                if force {
-                    self.diagnostics = true;
-                }
+                self.save_failed = self.client.save_error.is_some();
+            }
+            Err(e) => {
+                self.offline = Some(e.to_string());
             }
         }
-        self.next_save_check =
-            Instant::now() + Duration::from_millis(if self.save_failed { 3000 } else { 250 });
     }
 
     fn tick(&mut self) {
@@ -640,25 +800,33 @@ impl Gui {
         }
         let gr = self.shared.gain_reduction_db.swap(0.0);
         self.gr_display_db = (self.gr_display_db - 40.0 * dt).max(gr).max(0.0);
-        if now.duration_since(self.last_probe) > Duration::from_secs(1) {
-            self.rt_summary = perf::rt_summary();
-            self.cpu.sample();
-            self.last_probe = now;
-        }
     }
 }
-
 impl eframe::App for Gui {
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if Instant::now() >= self.next_save_check {
-            self.save_mix(false);
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.sync(false);
+        if std::mem::take(&mut self.client.focus) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
     fn on_exit(&mut self) {
-        self.save_mix(false);
+        self.sync(true);
     }
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.tick();
+        if let Some(error) = &self.offline {
+            egui::Panel::top("connection").show(root, |ui| {
+                ui.colored_label(RED, format!("Engine unavailable · {error}"));
+                if ui.button("Reconnect").clicked() {
+                    let _ = crate::service::ensure_running(
+                        self.config_path
+                            .exists()
+                            .then_some(self.config_path.as_path()),
+                    );
+                }
+            });
+        }
         egui::Panel::top("header")
             .frame(egui::Frame::new().fill(PANEL).inner_margin(14.0))
             .show(root, |ui| header(ui, self));
@@ -679,12 +847,13 @@ impl eframe::App for Gui {
                         .show(ui, |ui| devices(ui, self));
                 }
             });
+        settings(root.ctx(), self);
         if self.diagnostics {
             let mut open = true;
             egui::Window::new("Audio diagnostics").open(&mut open).resizable(true).vscroll(true).hscroll(true)
                 .show(root.ctx(), |ui| {
                     ui.label("Each audio block has a deadline. High processing times or missed blocks can cause clicks.");
-                    ui.label(format!("{} Hz   •   {}   •   CPU {:.1}%   •   Memory locked: {}", self.shared.rate,self.rt_summary,self.cpu.percent,self.shared.mlocked.load(Relaxed)));
+                    ui.label(format!("{} Hz   •   {}   •   CPU {:.1}%   •   Memory locked: {}", self.shared.rate,self.client.rt,self.client.cpu,self.shared.mlocked.load(Relaxed)));
                     perf_panel(ui, self);
                 });
             self.diagnostics = open;
@@ -695,7 +864,7 @@ impl eframe::App for Gui {
 
 fn header(ui: &mut egui::Ui, gui: &mut Gui) {
     ui.spacing_mut().interact_size.y = 32.;
-    ui.spacing_mut().button_padding.x = 14.;
+    ui.spacing_mut().button_padding.x = if ui.available_width() < 980. { 7. } else { 14. };
     ui.horizontal(|ui| {
         ui.label(RichText::new("MixWire").strong().size(20.));
         ui.add_space(12.);
@@ -727,7 +896,17 @@ fn header(ui: &mut egui::Ui, gui: &mut Gui) {
                 )
                 .clicked()
             {
-                gui.save_mix(true);
+                gui.sync(true);
+            }
+            if ui
+                .button(if gui.shared.mic_mute.load(Relaxed) {
+                    RichText::new("Mics muted").color(RED)
+                } else {
+                    RichText::new("Desktop")
+                })
+                .clicked()
+            {
+                gui.desktop_open = !gui.desktop_open;
             }
             let errors = gui.shared.errors.lock().unwrap().len();
             if ui
@@ -739,6 +918,9 @@ fn header(ui: &mut egui::Ui, gui: &mut Gui) {
                 .clicked()
             {
                 gui.diagnostics = !gui.diagnostics;
+            }
+            if gui.view == View::Mixer {
+                strip_width_menu(ui, gui);
             }
             if ui.available_width() > 325. && gui.strips.iter().any(|s| s.ch.port.process) {
                 ui.add_space(12.);
@@ -777,13 +959,21 @@ fn strip_ui(
     trace: &mut RouteTrace,
 ) {
     let ch = strip.ch.clone();
+    let slim = size.x < 126.;
+    let margin = if slim { 4. } else { 8. };
+    let w = size.x - 2. * margin;
     egui::Frame::new()
         .fill(PANEL)
         .corner_radius(6.0)
-        .inner_margin(8.0)
+        .inner_margin(egui::Margin::symmetric(margin as i8, 8))
         .show(ui, |ui| {
-            ui.set_min_size(size - Vec2::splat(16.0));
-            ui.set_max_width(size.x - 16.0);
+            ui.set_min_size(Vec2::new(w, size.y - 16.));
+            ui.set_max_width(w);
+            if slim {
+                ui.spacing_mut().item_spacing.x = 3.;
+                ui.spacing_mut().button_padding.x = 3.;
+                ui.spacing_mut().interact_size.x = 20.;
+            }
             ui.vertical_centered(|ui| {
                 let kind = ch.port.kind;
                 let accent = color(kind);
@@ -805,8 +995,12 @@ fn strip_ui(
                         .get(n.default_direction().unwrap())
                         == Some(&n.name)
                 });
-                editor.title(ui, &ch, size.x - 16., device.as_ref(), current, tx);
-                let caption = if current {
+                editor.title(ui, &ch, w, device.as_ref(), current, tx);
+                let caption = if kind == Kind::Capture && shared.mic_mute.load(Relaxed) {
+                    "Mics muted"
+                } else if kind == Kind::Capture && shared.talk_blocked.load(Relaxed) {
+                    "PTT closed"
+                } else if current {
                     match kind {
                         Kind::Capture | Kind::Recording => "System mic",
                         _ => "Desktop output",
@@ -814,8 +1008,19 @@ fn strip_ui(
                 } else {
                     role(kind)
                 };
-                ui.label(RichText::new(caption).color(accent).size(12.));
-                strip_picker(ui, &ch, shared, tx, size.x - 16.);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(if ch.fx.load().enabled() {
+                            format!("FX · {caption}")
+                        } else {
+                            caption.to_owned()
+                        })
+                        .color(accent)
+                        .size(if slim { 10.5 } else { 12. }),
+                    )
+                    .truncate(),
+                );
+                strip_picker(ui, &ch, shared, tx, w);
                 ui.add_space(6.);
                 let outputs = graph.active().filter(|c| !c.port.kind.input()).count();
                 let compact = size.y < 345.;
@@ -828,7 +1033,7 @@ fn strip_ui(
                 };
                 let body_h = (size.y - 192. - reserve).max(48.);
                 ui.horizontal(|ui| {
-                    let meter_w = 22.0;
+                    let meter_w = if slim { 14. } else { 22. };
                     let scale_w = 30.0;
                     let fader_w = 24.0;
                     let used = meter_w + scale_w + fader_w + 2.0 * ui.spacing().item_spacing.x;
@@ -845,7 +1050,7 @@ fn strip_ui(
                 });
 
                 ui.add_space(6.0);
-                let w = size.x - 16.;
+                let reset_w = if slim { 24. } else { 38. };
                 let muted = ch.muted.load(Relaxed);
                 let gain = ch.gain_db.load();
                 let gain_text = if muted {
@@ -870,12 +1075,12 @@ fn strip_ui(
                         } else {
                             Color32::from_rgb(0x2b, 0x30, 0x38)
                         })
-                        .min_size(Vec2::new(w - 46., 28.));
+                        .min_size(Vec2::new(w - reset_w - ui.spacing().item_spacing.x, 28.));
                     if ui.add(mute_btn).clicked() {
                         ch.muted.store(!muted, Relaxed);
                     }
                     if ui
-                        .add(egui::Button::new("0").min_size(Vec2::new(38., 28.)))
+                        .add(egui::Button::new("0").min_size(Vec2::new(reset_w, 28.)))
                         .on_hover_text("unity gain")
                         .clicked()
                     {
@@ -890,7 +1095,12 @@ fn strip_ui(
                         .count();
                     egui::ComboBox::from_id_salt(("sends", &ch.node_name))
                         .width(w)
-                        .selected_text(format!("Outputs  {on}/{outputs}"))
+                        .truncate()
+                        .selected_text(if slim {
+                            format!("Out {on}/{outputs}")
+                        } else {
+                            format!("Outputs  {on}/{outputs}")
+                        })
                         .show_ui(ui, |ui| {
                             ui.set_min_width(180.);
                             for dest in graph.active().filter(|d| !d.port.kind.input()) {
@@ -903,7 +1113,11 @@ fn strip_ui(
                     }
                 } else {
                     if !compact {
-                        ui.label(RichText::new("Receiving from").small().color(DIM));
+                        ui.label(
+                            RichText::new(if slim { "From" } else { "Receiving from" })
+                                .small()
+                                .color(DIM),
+                        );
                     }
                     let sources = graph
                         .active()
@@ -1117,7 +1331,11 @@ fn strip_picker(ui: &mut egui::Ui, ch: &Channel, shared: &Shared, tx: &CommandSe
         egui::ComboBox::from_id_salt(("assign", &ch.node_name))
             .width(width)
             .truncate()
-            .selected_text(&peer)
+            .selected_text(match (width < 120., peer.as_str()) {
+                (true, "Select device") => "Device",
+                (true, "Assign app") => "Apps",
+                (_, label) => label,
+            })
             .show_ui(ui, |ui| {
                 ui.set_min_width(280.);
                 let nodes: Vec<_> = shared
@@ -1976,12 +2194,12 @@ fn fader(ui: &mut egui::Ui, ch: &Arc<Channel>, size: Vec2) {
     resp.on_hover_text("drag: gain, double-click: unity");
 }
 
-fn perf_panel(ui: &mut egui::Ui, gui: &Gui) {
+fn perf_panel(ui: &mut egui::Ui, gui: &mut Gui) {
     let rate = gui.shared.rate as f64;
     ui.horizontal(|ui| {
         ui.label(RichText::new("RT callback cost vs quantum budget").strong());
         if ui.small_button("reset").clicked() {
-            gui.shared.reset_perf();
+            gui.client.reset = true;
         }
     });
     egui::Grid::new("perf")
@@ -2059,13 +2277,14 @@ fn perf_panel(ui: &mut egui::Ui, gui: &Gui) {
 
 pub fn run(
     shared: Arc<Shared>,
-    tx: CommandSender,
+    client: crate::service::Client,
     config_path: std::path::PathBuf,
     session_path: std::path::PathBuf,
 ) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("MixWire")
+            .with_app_id("io.github.ejb1123.MixWire")
             .with_inner_size([1280.0, 760.0])
             .with_min_inner_size([900.0, 520.0]),
         ..Default::default()
@@ -2076,7 +2295,7 @@ pub fn run(
         Box::new(|cc| {
             Ok(Box::new(Gui::new(
                 shared,
-                tx,
+                client,
                 config_path,
                 session_path,
                 cc,
@@ -2084,4 +2303,93 @@ pub fn run(
         }),
     )
     .map_err(|e| anyhow!("gui: {e}"))
+}
+
+fn settings(ctx: &egui::Context, gui: &mut Gui) {
+    if gui.desktop_open {
+        let mut open = true;
+        egui::Window::new("Desktop").open(&mut open).default_width(420.).vscroll(true).show(ctx,|ui|{
+            ui.strong("Background audio");
+            ui.label("Closing this window keeps audio running. Launch MixWire again or use the tray to return.");
+            let mut auto=crate::desktop::autostart();
+            if ui.checkbox(&mut auto,"Start audio at login").changed(){
+                gui.desktop_message=crate::desktop::set_autostart(auto).err().map(|e|e.to_string()).unwrap_or_default();
+            }
+            if !gui.desktop_message.is_empty(){ui.colored_label(RED,&gui.desktop_message);}
+            ui.separator();
+            ui.strong("Global shortcuts");
+            let sh=&gui.shared;
+            let mut keys=sh.shortcuts.load(Relaxed);
+            if ui.checkbox(&mut keys,"Ask the desktop to assign shortcuts").changed(){sh.shortcuts.store(keys,Relaxed);}
+            ui.weak("Toggle microphone mute, adjust hardware output volume and hold to talk. Your desktop chooses the final keys.");
+            ui.label(sh.shortcut_status.lock().unwrap().as_str());
+            let mut muted=sh.mic_mute.load(Relaxed);
+            if ui.checkbox(&mut muted,"Mute all hardware inputs").changed(){sh.mic_mute.store(muted,Relaxed);}
+            let mut ptt=sh.ptt.load(Relaxed);
+            if ui.checkbox(&mut ptt,"Push to talk on all hardware inputs").changed(){sh.ptt.store(ptt,Relaxed);}
+            if ptt{ui.colored_label(YELLOW,"Hardware inputs stay silent until you hold Talk or send talk-start. Muted strips remain muted.");}
+            ui.separator();
+            if ui.button(RichText::new("Stop audio and quit").color(RED)).clicked(){
+                gui.sync(true);
+                match crate::service::control(crate::service::Action::Stop){Ok(())=>ctx.send_viewport_cmd(egui::ViewportCommand::Close),Err(e)=>gui.desktop_message=e.to_string()}
+            }
+        });
+        gui.desktop_open = open;
+    }
+    let Some(id) = &gui.fx_panel else { return };
+    let Some(ch) = gui
+        .shared
+        .all_channels()
+        .into_iter()
+        .find(|ch| &ch.node_name == id)
+    else {
+        gui.fx_panel = None;
+        return;
+    };
+    let mut open = true;
+    egui::Window::new(format!("Effects · {}", ch.name))
+        .id(egui::Id::unique("rack"))
+        .open(&mut open)
+        .default_width(390.)
+        .vscroll(true)
+        .show(ctx, |ui| {
+            let mut f = ch.fx.load();
+            if ch.port.process {
+                ui.weak("This channel also uses the microphone processing in your config.");
+            }
+            if f.enabled() {
+                ui.colored_label(color(ch.port.kind), f.labels().join(" → "));
+            } else {
+                ui.weak("All effects bypassed");
+            }
+            ui.separator();
+            ui.strong("Equalizer");
+            ui.spacing_mut().slider_width = 172.;
+            for (name, v) in [
+                ("Low", &mut f.low),
+                ("Mid", &mut f.mid),
+                ("High", &mut f.high),
+            ] {
+                ui.add(egui::Slider::new(v, -12..=12).suffix(" dB").text(name));
+            }
+            ui.checkbox(&mut f.eq_last, "Apply EQ after compression");
+            ui.separator();
+            ui.strong("Dynamics");
+            ui.weak("Set a threshold in dB. Zero turns that effect off.");
+            for (name, v, min) in [
+                ("Noise reduction", &mut f.noise, -80),
+                ("Gate", &mut f.gate, -80),
+                ("Compressor", &mut f.comp, -48),
+                ("Limiter", &mut f.limit, -24),
+            ] {
+                ui.add(egui::Slider::new(v, min..=0).suffix(" dB").text(name));
+            }
+            if ui.button("Reset effects").clicked() {
+                f = Default::default();
+            }
+            ch.fx.store(f);
+        });
+    if !open {
+        gui.fx_panel = None;
+    }
 }

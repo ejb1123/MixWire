@@ -46,7 +46,7 @@ pub struct StreamPerf {
     pub overruns: AtomicU64,
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct PerfSnapshot {
     pub calls: u64,
     pub avg_us: f64,
@@ -100,6 +100,8 @@ pub struct Channel {
     pub node_name: String,
     pub gain_db: AtomicF32,
     pub muted: AtomicBool,
+    pub fx: crate::effects::Controls,
+    pub position: Mutex<Option<[f32; 2]>>,
     /// Block peak, max-accumulated by RT, swapped to 0 by the UI.
     pub peak: AtomicF32,
     pub perf: StreamPerf,
@@ -119,6 +121,8 @@ impl Channel {
             port,
             gain_db: AtomicF32::new(0.0),
             muted: AtomicBool::new(false),
+            fx: Default::default(),
+            position: Mutex::new(None),
             peak: AtomicF32::new(0.0),
             perf: StreamPerf::default(),
             last_active_ns: AtomicU64::new(0),
@@ -159,7 +163,7 @@ impl Channel {
 }
 
 /// A PipeWire node seen in the registry (written by the main-loop thread, read by the UI).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct NodeInfo {
     pub id: u32,
     pub serial: String,
@@ -192,7 +196,7 @@ impl NodeInfo {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct LinkInfo {
     pub output_node: u32,
     pub input_node: u32,
@@ -202,9 +206,16 @@ pub struct Shared {
     pub start: Instant,
     pub graph: Mutex<crate::layout::Graph>,
     pub gate_open: AtomicBool,
+    pub mic_mute: AtomicBool,
+    pub talk_blocked: AtomicBool,
+    pub ptt: AtomicBool,
+    pub shortcuts: AtomicBool,
+    pub shortcut_status: Mutex<String>,
     pub gain_reduction_db: AtomicF32,
     /// Mic monitoring (sidetone): processed mic mixed into the master output.
     pub monitor_gain_db: AtomicF32,
+    /// Preferred mixer strip width in UI points. Zero fits the window.
+    pub strip_width: AtomicU32,
     pub rate: u32,
     pub mlocked: AtomicBool,
     pub errors: Mutex<Vec<String>>,
@@ -224,8 +235,14 @@ impl Shared {
             start: Instant::now(),
             graph: Mutex::new(graph),
             gate_open: AtomicBool::new(false),
+            mic_mute: AtomicBool::new(false),
+            talk_blocked: AtomicBool::new(false),
+            ptt: AtomicBool::new(false),
+            shortcuts: AtomicBool::new(false),
+            shortcut_status: Mutex::new(String::new()),
             gain_reduction_db: AtomicF32::new(0.0),
             monitor_gain_db: AtomicF32::new(-6.0),
+            strip_width: AtomicU32::new(0),
             rate: cfg.rate,
             mlocked: AtomicBool::new(false),
             errors: Mutex::new(Vec::new()),

@@ -26,15 +26,19 @@
         cargoLock.lockFile = ./Cargo.lock;
         nativeBuildInputs = nativeDeps;
         buildInputs = libDeps ++ guiRuntimeLibs;
+        postInstall = ''
+          install -Dm644 packaging/*.desktop -t "$out/share/applications"
+          install -Dm644 packaging/*.svg -t "$out/share/icons/hicolor/scalable/apps"
+        '';
         postFixup = ''
-          wrapProgram $out/bin/mixwire --prefix LD_LIBRARY_PATH : ${guiLibPath}
+          wrapProgram $out/bin/mixwire --set MIXWIRE_LAUNCHER "$out/bin/mixwire" --prefix LD_LIBRARY_PATH : ${guiLibPath}
         '';
         meta.mainProgram = "mixwire";
       };
 
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs = nativeDeps ++ (with pkgs; [
-          cargo rustc rustfmt clippy rust-analyzer
+          cargo rustc rustfmt clippy rust-analyzer patchelf squashfsTools
           cargo-flamegraph
           pulseaudio # pactl and parecord for the isolated policy test
           perf
