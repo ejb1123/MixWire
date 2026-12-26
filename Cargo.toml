@@ -1,5 +1,5 @@
 [package]
-name = "voicemeter"
+name = "mixwire"
 version = "0.1.0"
 edition = "2021"
 description = "PipeWire virtual mixer + mic processor with built-in performance instrumentation"

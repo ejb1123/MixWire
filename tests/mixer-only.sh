@@ -39,7 +39,7 @@ pipewire-pulse >pulse.log 2>&1 &
 sleep 1
 pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=test-mic media.class=Audio/Source/Virtual object.linger=true audio.position=[ MONO ] priority.session=1000 }'
 echo "" >mix.toml
-"$cd_root/target/debug/voicemeter" --config mix.toml --headless --duration 30 >report 2>&1 &
+"$cd_root/target/debug/mixwire" --config mix.toml --headless --duration 30 >report 2>&1 &
 mixer=$!
 sleep 1
 export PULSE_SERVER="unix:$HOME/pulse/native"

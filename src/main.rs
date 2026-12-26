@@ -18,11 +18,11 @@ use std::time::Duration;
 use config::Config;
 use shared::Shared;
 
-/// PipeWire virtual mixer + mic processor with built-in RT performance instrumentation.
+/// MixWire — PipeWire virtual mixer + mic processor with built-in RT performance instrumentation.
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Cli {
-    /// Config file (default: ~/.config/voicemeter/config.toml if it exists).
+    /// Config file (default: ~/.config/mixwire/config.toml if it exists).
     #[arg(short, long)]
     config: Option<PathBuf>,
 
@@ -111,7 +111,7 @@ fn main() -> Result<()> {
 
 fn headless(cfg: &Config, shared: &Arc<Shared>, duration: u64, json: Option<&std::path::Path>) -> Result<()> {
     let mut cpu = perf::CpuSampler::new();
-    eprintln!("voicemeter headless: running {duration}s. Play audio into the VM sinks / talk into the mic.");
+    eprintln!("MixWire headless: running {duration}s. Play audio into the MixWire sinks / talk into the mic.");
     // Let streams settle before counting.
     std::thread::sleep(Duration::from_secs(2));
     shared.reset_perf();

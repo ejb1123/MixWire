@@ -122,7 +122,12 @@ impl Config {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .map(|d| d.join("voicemeter").join("config.toml"))
+            .map(|d| {
+                let path = d.join("mixwire").join("config.toml");
+                let legacy = d.join("voicemeter").join("config.toml");
+                let configured = |p: &Path| p.exists() || p.with_extension("session.json").exists();
+                if !configured(&path) && configured(&legacy) { legacy } else { path }
+            })
     }
 
     pub fn load(path: Option<&Path>) -> Result<Self> {

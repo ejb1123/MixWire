@@ -1,5 +1,5 @@
 {
-  description = "voicemeter: PipeWire virtual mixer and mic processor in Rust";
+  description = "MixWire: PipeWire virtual mixer and mic processor in Rust";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -20,16 +20,16 @@
     in
     {
       packages.${system}.default = pkgs.rustPlatform.buildRustPackage {
-        pname = "voicemeter";
+        pname = "mixwire";
         version = "0.1.0";
         src = ./.;
         cargoLock.lockFile = ./Cargo.lock;
         nativeBuildInputs = nativeDeps;
         buildInputs = libDeps ++ guiRuntimeLibs;
         postFixup = ''
-          wrapProgram $out/bin/voicemeter --prefix LD_LIBRARY_PATH : ${guiLibPath}
+          wrapProgram $out/bin/mixwire --prefix LD_LIBRARY_PATH : ${guiLibPath}
         '';
-        meta.mainProgram = "voicemeter";
+        meta.mainProgram = "mixwire";
       };
 
       devShells.${system}.default = pkgs.mkShell {

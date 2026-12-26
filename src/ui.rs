@@ -152,7 +152,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     let mlock = if app.shared.mlocked.load(Relaxed) { ("mlock ✓", Color::Green) } else { ("mlock ✗", Color::Red) };
     let rt_color = if app.rt_summary.contains("NO RT") { Color::Red } else { Color::Green };
     let line = Line::from(vec![
-        Span::styled(" voicemeter ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled(" MixWire ", Style::default().add_modifier(Modifier::BOLD)),
         Span::raw(format!("{} Hz │ ", app.shared.rate)),
         Span::styled(gate.0, Style::default().fg(gate.1)),
         Span::raw(format!(" │ GR {gr:>4.1} dB │ ")),

@@ -697,7 +697,7 @@ fn header(ui: &mut egui::Ui, gui: &mut Gui) {
     ui.spacing_mut().interact_size.y = 32.;
     ui.spacing_mut().button_padding.x = 14.;
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Voicemeter").strong().size(20.));
+        ui.label(RichText::new("MixWire").strong().size(20.));
         ui.add_space(12.);
         ui.selectable_value(&mut gui.view, View::Mixer, "Mixer");
         ui.selectable_value(&mut gui.view, View::Patchbay, "Patchbay");
@@ -1295,7 +1295,7 @@ fn mixer_only(ui: &mut egui::Ui, gui: &mut Gui, mics: &[&NodeInfo], default: Opt
             ui.label("Off");
             if let Some(node)=selected {
                 if ui.button(format!("Enable with {}",node.label())).clicked(){let _=gui.tx.send(Command::MixerOnly(node.clone(),true));}
-            } else {ui.weak("Choose a VM device as the system microphone first.");}
+            } else {ui.weak("Choose a MixWire device as the system microphone first.");}
         } else if gui.policy_installed {
             ui.colored_label(YELLOW,"Policy inactive · Sign out and back in to load it");
         } else {ui.weak("Off · Setup required");}
@@ -1313,7 +1313,7 @@ fn mixer_only(ui: &mut egui::Ui, gui: &mut Gui, mics: &[&NodeInfo], default: Opt
             }
         });
     });
-    ui.weak("While enabled, ordinary apps use VM microphones. Other mic requests go to the selected mix. Closing the mixer or removing that output restores direct access.");
+    ui.weak("While enabled, ordinary apps use MixWire microphones. Other mic requests go to the selected mix. Closing the mixer or removing that output restores direct access.");
     if !gui.policy_message.is_empty() {
         ui.colored_label(YELLOW, &gui.policy_message);
     }
@@ -2065,13 +2065,13 @@ pub fn run(
 ) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("voicemeter")
+            .with_title("MixWire")
             .with_inner_size([1280.0, 760.0])
             .with_min_inner_size([900.0, 520.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "voicemeter",
+        "MixWire",
         options,
         Box::new(|cc| {
             Ok(Box::new(Gui::new(

@@ -145,7 +145,7 @@ fn connect(
         "media.type"=>"Audio",
         "node.name"=>p.id.as_str(),
         "node.description"=>desc.as_str(),
-        "application.name"=>"voicemeter",
+        "application.name"=>"MixWire",
         "node.link-group"=>"voicemeter",
         "node.latency"=>latency.as_str(),
         "node.linger"=>"true",

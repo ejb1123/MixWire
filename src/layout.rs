@@ -71,7 +71,7 @@ impl Port {
         format!("Stream/{direction}/Audio|{}", self.id)
     }
     pub fn description(&self) -> String {
-        format!("VM {}", self.name)
+        format!("MixWire {}", self.name)
     }
 }
 

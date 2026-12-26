@@ -1,17 +1,17 @@
-# voicemeter
+# MixWire
 
-A Voicemeeter-style virtual mixer and mic processor for PipeWire, written in Rust,
+MixWire is a virtual mixer and mic processor for PipeWire, written in Rust,
 with real-time performance instrumentation built in.
 
 The starter layout creates these PipeWire nodes while the mixer is running. You can replace or remove all of them.
 
 | Node                | Kind          | Purpose                                              |
 |---------------------|---------------|------------------------------------------------------|
-| VM Game / Music / Chat | `Audio/Sink` | Point apps at these. OBS can capture each one separately. |
-| VM Stream Mix | stereo `Audio/Source` | Select in OBS or a recording app to capture only enabled Stream sends. |
-| VM Main           | playback stream | Mixes the buses with per-bus gain and plays to your hardware sink. |
-| VM Microphone           | capture stream  | Pulls from your hardware mic.                        |
-| VM Processed Mic    | `Audio/Source`  | Mic after highpass, noise gate and compressor. Pick this in Discord/Teams/OBS. |
+| MixWire Game / Music / Chat | `Audio/Sink` | Point apps at these. OBS can capture each one separately. |
+| MixWire Stream Mix | stereo `Audio/Source` | Select in OBS or a recording app to capture only enabled Stream sends. |
+| MixWire Main           | playback stream | Mixes the buses with per-bus gain and plays to your hardware sink. |
+| MixWire Microphone           | capture stream  | Pulls from your hardware mic.                        |
+| MixWire Processed Mic    | `Audio/Source`  | Mic after highpass, noise gate and compressor. Pick this in Discord/Teams/OBS. |
 
 Everything on the audio path runs in libpipewire's real-time data thread and touches
 only atomics and lock-free single-producer/single-consumer rings. No allocation, no
@@ -31,7 +31,7 @@ GUI: drag faders, double-click a fader for unity, MUTE and 0 buttons per strip, 
 
 ### Set Linux sound defaults
 
-Open **Routing** and select **Desktop output** or **System microphone**, or use **…** on a mixer strip. To mix desktop audio, choose a virtual input such as **VM Game**, connect it to **Main**, and select your headphones on **Main**. For voice calls choose **VM Processed Mic** as the system microphone. Apps set to a specific device may need to be switched to their default setting.
+Open **Routing** and select **Desktop output** or **System microphone**, or use **…** on a mixer strip. To mix desktop audio, choose a virtual input such as **MixWire Game**, connect it to **Main**, and select your headphones on **Main**. For voice calls choose **MixWire Processed Mic** as the system microphone. Apps set to a specific device may need to be switched to their default setting.
 
 These controls change WirePlumber's system defaults immediately. Choosing a mixer device pins the corresponding hardware strips to their current devices so they keep working. Select **System default** on a hardware strip to resume following changes. Hardware assignments autosave. Profiles do not override system defaults.
 
@@ -64,7 +64,7 @@ Each graph channel shows its live post-fader peak in dBFS. The white marker hold
 
 Click **+** in a mixer section to add a strip. Double-click its name, type a new name and press Enter to save or Escape to cancel. Right-click the name or open **…** to rename or remove a strip.
 
-Each Patchbay column is an independent output mix. In the starter layout, **Main** feeds your headphones or speakers. Choose **VM Processed Mic** as the microphone in a call and **VM Stream Mix** as the recording input in OBS. Stream Mix starts silent. Connect the inputs you want to record in that column.
+Each Patchbay column is an independent output mix. In the starter layout, **Main** feeds your headphones or speakers. Choose **MixWire Processed Mic** as the microphone in a call and **MixWire Stream Mix** as the recording input in OBS. Stream Mix starts silent. Connect the inputs you want to record in that column.
 
 The mixer reads left to right. **Hardware inputs** capture from microphones or interfaces. **Virtual inputs** are playback devices for apps. **Hardware outputs** play to speakers or headphones. **Virtual outputs** appear as recording devices in apps. In KDE, right-click the speaker icon and enable **Show virtual devices**.
 
@@ -81,9 +81,11 @@ Run `cargo build --locked` then `bash tests/pipewire.sh` for a private PipeWire/
 TUI keys: `↑/↓` select strip, `←/→` gain ±1 dB (`shift` ±6), `0` unity, `m` mute,
 `r` reset perf counters, `q` quit.
 
-Config lives at `~/.config/voicemeter/config.toml` (see `config.example.toml`, or
-`voicemeter --print-default-config`). Empty `target` strings mean "PipeWire default".
+Config lives at `~/.config/mixwire/config.toml` (see `config.example.toml`, or
+`mixwire --print-default-config`). Empty `target` strings mean "PipeWire default".
 Use `pw-cli ls Node` to find the `node.name` of each device you want to assign.
+
+Existing installations keep using `~/.config/voicemeter/` until a MixWire config or session exists. Internal PipeWire IDs and policy filenames stay unchanged so saved routes and system defaults continue to work.
 
 ## Measuring performance
 
@@ -106,13 +108,13 @@ The TUI's bottom panel and `--headless` report show per stream:
 Scripted run, 30 s, JSON for diffing between kernel/config changes:
 
 ```sh
-voicemeter --headless --duration 30 --json run.json
+mixwire --headless --duration 30 --json run.json
 ```
 
 Reset counters with `r` after startup; the first cycle after a stream resumes is noise.
 
 **3. System view.** `pw-top` shows every node's WAIT/BUSY against the quantum and
-PipeWire's own xrun counter in the ERR column. `perf record -g ./target/release/voicemeter --headless`
+PipeWire's own xrun counter in the ERR column. `perf record -g ./target/release/mixwire --headless`
 or `cargo flamegraph --release -- --headless --duration 20` for where the cycles go.
 Release builds keep symbols (`debug = 1`) so these resolve.
 

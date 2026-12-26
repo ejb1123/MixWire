@@ -37,7 +37,7 @@ cat > mix.session.json <<'JSON'
 {"routes":{"Stream/Output/Audio|TestPlayer":"voicemeter.game"},
  "strips":{"voicemeter.game":{"gain_db":0,"muted":false,"main":false,"stream":true}}}
 JSON
-"$cd_root/target/debug/voicemeter" --config mix.toml --headless --duration 5 >report &
+"$cd_root/target/debug/mixwire" --config mix.toml --headless --duration 5 >report &
 mixer=$!
 sleep 1
 if pw-link -l | grep -q voicemeter.mic-in; then
