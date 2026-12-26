@@ -1,0 +1,31 @@
+rate = 48000
+quantum = 128
+
+[output]
+target = ""
+
+[mic]
+target = ""
+
+[[bus]]
+name = "Game"
+
+[[bus]]
+name = "Music"
+
+[[bus]]
+name = "Chat"
+
+[dsp]
+highpass_hz = 80.0
+gate_threshold_db = -45.0
+gate_hysteresis_db = 6.0
+gate_attack_ms = 1.0
+gate_release_ms = 120.0
+gate_hold_ms = 150.0
+comp_threshold_db = -18.0
+comp_ratio = 3.0
+comp_knee_db = 6.0
+comp_attack_ms = 5.0
+comp_release_ms = 80.0
+comp_makeup_db = 4.0

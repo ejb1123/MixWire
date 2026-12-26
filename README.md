@@ -1,0 +1,172 @@
+# voicemeter
+
+A Voicemeeter-style virtual mixer and mic processor for PipeWire, written in Rust,
+with real-time performance instrumentation built in.
+
+The starter layout creates these PipeWire nodes while the mixer is running. You can replace or remove all of them.
+
+| Node                | Kind          | Purpose                                              |
+|---------------------|---------------|------------------------------------------------------|
+| VM Game / Music / Chat | `Audio/Sink` | Point apps at these. OBS can capture each one separately. |
+| VM Stream Mix | stereo `Audio/Source` | Select in OBS or a recording app to capture only enabled Stream sends. |
+| VM Main           | playback stream | Mixes the buses with per-bus gain and plays to your hardware sink. |
+| VM Microphone           | capture stream  | Pulls from your hardware mic.                        |
+| VM Processed Mic    | `Audio/Source`  | Mic after highpass, noise gate and compressor. Pick this in Discord/Teams/OBS. |
+
+Everything on the audio path runs in libpipewire's real-time data thread and touches
+only atomics and lock-free single-producer/single-consumer rings. No allocation, no
+locks, no syscalls other than a clock read for the timing probe.
+
+## Build and run
+
+```sh
+nix develop            # rustc, cargo, clippy, pkg-config, pipewire headers, perf, flamegraph
+cargo run --release          # native GUI (egui): faders, meters, perf panel
+cargo run --release -- --tui # terminal UI instead
+cargo test             # DSP unit tests
+cargo bench            # criterion micro-benchmarks for the DSP chain and mixer
+```
+
+GUI: drag faders, double-click a fader for unity, MUTE and 0 buttons per strip, "reset" clears perf counters.
+
+### Set Linux sound defaults
+
+Open **Routing** and select **Desktop output** or **System microphone**, or use **…** on a mixer strip. To mix desktop audio, choose a virtual input such as **VM Game**, connect it to **Main**, and select your headphones on **Main**. For voice calls choose **VM Processed Mic** as the system microphone. Apps set to a specific device may need to be switched to their default setting.
+
+These controls change WirePlumber's system defaults immediately. Choosing a mixer device pins the corresponding hardware strips to their current devices so they keep working. Select **System default** on a hardware strip to resume following changes. Hardware assignments autosave. Profiles do not override system defaults.
+
+### Mixer-only microphones (optional, Linux)
+
+Tested on PipeWire 1.6.11 and WirePlumber 0.5.19 with the standard user sockets. This changes per-user audio policy for all desktop apps. Avoid installing it on machines with custom socket or access policies. Leave it off if you need uninterrupted access to a physical mic.
+
+1. Under **Routing → Mixer-only microphones → Setup**, click **Install user policy**. Sign out and back in to load both services with the new configuration. Installation alone leaves the mode off.
+2. Choose a virtual output as **System microphone**. Check its sends first. Anyone recording this mix can hear every connected input.
+3. Click **Enable** and check for the green **On** label. Ordinary PipeWire clients and PulseAudio apps using pipewire-pulse see the mixer's recording devices. WirePlumber redirects managed capture requests for other microphones to the selected mix. Apps may still pick another mixer output. Restart an app if it caches its device list.
+4. **Turn off** restores visibility immediately. The mode lasts only while the selected node exists. Closing or crashing the mixer, removing the output or recreating it can restore direct mic access, even for an ongoing recording. Check the indicator again after layout changes. This setting is deliberately excluded from saved mixes.
+
+This is a routing convenience. Direct ALSA access, privileged clients, custom links, sandbox policies and manager connections are outside the tested scope. Do not rely on this mode as a privacy mute.
+
+Use **Setup → Remove user policy** while the mode is off, then sign out and back in. If the audio session fails to start, move the files below out of their directories and sign in again. The installer uses XDG_CONFIG_HOME and XDG_DATA_HOME where set.
+
+- `~/.config/pipewire/pipewire.conf.d/90-voicemeter-pipewire.conf`
+- `~/.config/wireplumber/wireplumber.conf.d/90-voicemeter.conf`
+- `~/.local/share/wireplumber/scripts/voicemeter.lua`
+
+After building, run `nix develop --command bash tests/mixer-only.sh` to exercise a private daemon with simulated inputs, native and PulseAudio clients, hotplug, explicit device requests and crash recovery.
+
+### Route and save a mix
+
+Hover an input strip to highlight its destinations, or an output strip to see its contributing inputs. Hover a send button to trace the same destination across the mixer. A filled dot means the send is connected.
+
+**Graph** shows the same routes as **Mixer** and **Patchbay**. Drag an input to an output to connect them, or click the two channels in either order to toggle the route. Click a cable to disconnect it. Escape cancels a pending selection. Changes affect audio immediately and autosave with the mix.
+
+Each graph channel shows its live post-fader peak in dBFS. The white marker holds the recent peak for 1.5 seconds. The fixed tick marks 0 dBFS. Idle means the channel is not processing audio blocks.
+
+Click **+** in a mixer section to add a strip. Double-click its name, type a new name and press Enter to save or Escape to cancel. Right-click the name or open **…** to rename or remove a strip.
+
+Each Patchbay column is an independent output mix. In the starter layout, **Main** feeds your headphones or speakers. Choose **VM Processed Mic** as the microphone in a call and **VM Stream Mix** as the recording input in OBS. Stream Mix starts silent. Connect the inputs you want to record in that column.
+
+The mixer reads left to right. **Hardware inputs** capture from microphones or interfaces. **Virtual inputs** are playback devices for apps. **Hardware outputs** play to speakers or headphones. **Virtual outputs** appear as recording devices in apps. In KDE, right-click the speaker icon and enable **Show virtual devices**.
+
+1. Open **Devices & profiles** to rename, add, hide or remove devices. Pick the microphone or speakers next to the strip name, including when creating a strip. Choose mono or stereo and optionally enable the mono mic processing chain. **Empty layout** clears the editor. **Starter layout** restores the device list from the TOML config. **Apply & save layout** activates the changes. Unchanged strips retain their PipeWire streams. A changed or removed strip can interrupt its own audio.
+2. Click a hardware strip’s selector to switch devices immediately. Click **Assign app** on a virtual strip to pick an active app. Click an assigned app again to send it back to the system default. The **Routing** tab shows all assignments together. A device selection applies to streams with the same app name and direction. Choose **Follow system default** to follow changes to the system device. Apps routed straight to headphones bypass the mixer.
+3. Click a destination on an input strip or use **Patchbay** to connect any input to any output. Each output has its own fader and mute. Connecting a microphone directly to speakers can cause feedback. Hardware monitoring gain is in Routing. Use headphones before enabling monitoring.
+4. For a quick stereo input, enter a name in **Patchbay** and click **Add bus**. It connects to the first active hardware output if present. New virtual outputs start disconnected. The engine supports up to 256 active strips per direction and 1,024 active input/output pairs including disconnected pairs.
+5. The GUI checks for changed levels, mutes, sends, monitoring and routes every 250 ms and saves them to `config.session.json` beside the TOML config. The last active mix returns on startup. **Save mix** writes immediately. Unapplied edits stay out of the active mix. For named snapshots use **Save as profile** in **Devices & profiles**. Choose a saved profile and click **Load profile** to activate it and make it the startup mix. Applying or loading a mix restores its saved monitoring connections. The TOML file still supplies DSP and audio engine settings.
+
+Rules use device node names and resolve new object serials as streams or devices reappear. While a device is missing, WirePlumber controls fallback. A PipeWire daemon restart requires relaunching the mixer. The TUI controls levels and mutes. Edit sends and save in the GUI.
+
+Run `cargo build --locked` then `bash tests/pipewire.sh` for a private PipeWire/WirePlumber graph test. It requires the PipeWire CLI tools, WirePlumber 0.5, dbus-run-session and Perl.
+
+TUI keys: `↑/↓` select strip, `←/→` gain ±1 dB (`shift` ±6), `0` unity, `m` mute,
+`r` reset perf counters, `q` quit.
+
+Config lives at `~/.config/voicemeter/config.toml` (see `config.example.toml`, or
+`voicemeter --print-default-config`). Empty `target` strings mean "PipeWire default".
+Use `pw-cli ls Node` to find the `node.name` of each device you want to assign.
+
+## Measuring performance
+
+Three layers, cheapest first.
+
+**1. Micro-benchmarks** (`cargo bench`). Pure DSP cost per block, no PipeWire. Compare
+against the quantum budget: 128 frames at 48 kHz is 2667 µs, 256 frames is 5333 µs.
+
+**2. In-process RT probe.** Every callback is timed with a monotonic clock read.
+The TUI's bottom panel and `--headless` report show per stream:
+
+- `avg µs` / `max µs`: callback cost. `max` is what matters; one late callback is an audible click.
+- `budget µs`: the quantum PipeWire actually gave us, in time.
+- `max %`: worst callback as a share of budget. Green under 20%, red over 50%.
+- `under`: ring ran dry while the producer was live (a glitch on the output).
+- `over`: ring was full while the consumer was live (a glitch on the input).
+- Header: the RT scheduling policy of the data thread as the kernel reports it,
+  whether `mlockall` succeeded, and process CPU.
+
+Scripted run, 30 s, JSON for diffing between kernel/config changes:
+
+```sh
+voicemeter --headless --duration 30 --json run.json
+```
+
+Reset counters with `r` after startup; the first cycle after a stream resumes is noise.
+
+**3. System view.** `pw-top` shows every node's WAIT/BUSY against the quantum and
+PipeWire's own xrun counter in the ERR column. `perf record -g ./target/release/voicemeter --headless`
+or `cargo flamegraph --release -- --headless --duration 20` for where the cycles go.
+Release builds keep symbols (`debug = 1`) so these resolve.
+
+## Getting actual real-time behaviour
+
+Check the scheduling policy, memory lock status and actual quantum in Diagnostics.
+The settings below are optional NixOS examples. Measure the effect of each change
+with your own hardware.
+
+- **Quantum.** A server minimum of 256 frames limits a 128-frame request to
+  256 frames (5.3 ms at 48 kHz). To allow smaller buffers, for example, use
+
+  ```nix
+  services.pipewire.extraConfig.pipewire."99-low-latency"."context.properties" = {
+    "default.clock.rate" = 48000;
+    "default.clock.quantum" = 128;
+    "default.clock.min-quantum" = 32;
+    "default.clock.max-quantum" = 1024;
+  };
+  ```
+
+  Watch `max %` and `under` in the TUI and check `pw-top` for xruns.
+
+- **Memory locking.** If memory locking fails, check your user limits. The
+  following example applies to members of the audio group.
+
+  ```nix
+  security.pam.loginLimits = [
+    { domain = "@audio"; item = "memlock"; type = "-"; value = "unlimited"; }
+    { domain = "@audio"; item = "rtprio";  type = "-"; value = "95"; }
+    { domain = "@audio"; item = "nice";    type = "-"; value = "-19"; }
+  ];
+  users.users."your-username".extraGroups = [ "audio" ];   # add to the existing list
+  ```
+
+  Log out and in afterwards; `ulimit -r -l` should show 95 / unlimited.
+
+The mixer uses Linux scheduling and memory locking without a custom kernel module.
+
+## Layout
+
+```
+src/
+  main.rs       CLI, headless report
+  config.rs     TOML config
+  shared.rs     lock-free state shared between the RT thread and UI (atomics, perf counters)
+  engine.rs     PipeWire streams and real-time audio callbacks
+  layout.rs     Device definitions and routing graph
+  session.rs    Saved mixes and app routing
+  policy.rs     Optional WirePlumber policy setup
+  gui/graph_view.rs  Interactive signal graph
+  dsp/          biquad highpass, noise gate, compressor, mic chain (pure, tested, benchmarked)
+  perf.rs       /proc probes: thread scheduling policy, CPU, rlimits, mlockall
+  gui.rs        egui native window: strips with painted meters, faders, perf panel (default)
+  ui.rs         ratatui terminal UI (--tui)
+benches/dsp.rs  criterion
+```

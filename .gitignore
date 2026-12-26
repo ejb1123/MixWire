@@ -1,0 +1,9 @@
+/target
+/result
+*.flamegraph.svg
+perf.data*
+
+# Local mixer settings and recordings of routing state
+/config.toml
+*.session.json
+*.session.profiles/

@@ -1,0 +1,31 @@
+[package]
+name = "voicemeter"
+version = "0.1.0"
+edition = "2021"
+description = "PipeWire virtual mixer + mic processor with built-in performance instrumentation"
+license = "MIT"
+
+[dependencies]
+pipewire = { version = "0.8", features = ["v0_3_49"] }
+ringbuf = "0.4"
+bytemuck = "1"
+ratatui = "0.29"
+crossterm = "0.28"
+eframe = "0.37"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+libc = "0.2"
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "dsp"
+harness = false
+
+[profile.release]
+# Keep symbols so `perf` and flamegraphs resolve function names.
+debug = 1
