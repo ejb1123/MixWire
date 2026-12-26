@@ -1,7 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
- <rect x="4" y="4" width="120" height="120" rx="27" fill="#121c29"/>
- <path d="M32 27v74M64 27v74M96 27v74" stroke="#708699" stroke-width="6" stroke-linecap="round"/>
- <rect x="18" y="41" width="28" height="17" rx="5" fill="#5adbc0"/>
- <rect x="50" y="72" width="28" height="17" rx="5" fill="#6bb9ff"/>
- <rect x="82" y="31" width="28" height="17" rx="5" fill="#c69aff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <title>MixWire</title>
+  <defs>
+    <linearGradient id="face" x2=".3" y2="1">
+      <stop stop-color="#25364f"/><stop offset="1" stop-color="#101322"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".2" y2="1">
+      <stop stop-color="#526683"/><stop offset="1" stop-color="#21263c"/>
+    </linearGradient>
+    <linearGradient id="input">
+      <stop stop-color="#49f5cc"/><stop offset="1" stop-color="#52baff"/>
+    </linearGradient>
+    <linearGradient id="output">
+      <stop stop-color="#629cff"/><stop offset="1" stop-color="#d095ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="5" width="120" height="120" rx="29" fill="#0a0e1c"/>
+  <rect x="5" y="4" width="118" height="117" rx="28" fill="url(#face)" stroke="url(#rim)" stroke-width="2"/>
+  <g fill="none" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="url(#input)" d="M21 66h8l12-33q2-6 6-1l17 23 17-23q4-5 6 1l5 13"/>
+    <path stroke="url(#output)" d="M36 81l5 13q2 6 6 1l17-23 17 23q4 5 6-1l12-33h8"/>
+  </g>
 </svg>

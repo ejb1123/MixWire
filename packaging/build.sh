@@ -10,13 +10,14 @@ app=$work/AppDir
 mkdir -p "$out" "$app/usr/bin" "$app/usr/share/applications" "$app/usr/share/icons/hicolor/scalable/apps"
 install -m755 target/release/mixwire "$app/usr/bin/mixwire"
 install -m644 packaging/*.desktop "$app/usr/share/applications/"
-install -m644 packaging/*.svg "$app/usr/share/icons/hicolor/scalable/apps/"
+bash packaging/install-icons.sh "$app/usr"
 # Use the platform's PipeWire client library and matching SPA plugins.
 bin=$app/usr/bin/mixwire
 loader=$(patchelf --print-interpreter "$bin")
 patchelf --remove-rpath --set-interpreter /lib64/ld-linux-x86-64.so.2 "$bin"
 cp packaging/*.{svg,desktop} "$app/"
-ln -s "$id.svg" "$app/.DirIcon"
+cp packaging/icons/256.png "$app/$id.png"
+ln -s "$id.png" "$app/.DirIcon"
 cat >"$app/AppRun" <<'RUN'
 #!/bin/sh
 exec "$APPDIR/usr/bin/mixwire" "$@"

@@ -4,6 +4,7 @@ mod dsp;
 mod effects;
 mod engine;
 mod gui;
+mod icon;
 mod layout;
 mod perf;
 mod policy;

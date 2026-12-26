@@ -1,3 +1,5 @@
+<img src="packaging/icons/128.png" width="80" height="80" alt="">
+
 # MixWire
 
 MixWire is a virtual mixer and mic processor for PipeWire, written in Rust,

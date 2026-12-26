@@ -630,6 +630,7 @@ fn mixer(ui: &mut egui::Ui, gui: &mut Gui) {
 }
 
 struct Gui {
+    logo: egui::TextureHandle,
     graph_selection: Option<String>,
     editor: StripEditor,
     view: View,
@@ -676,6 +677,7 @@ impl Gui {
         cc.egui_ctx.set_visuals(visuals);
         let now = Instant::now();
         Self {
+            logo: crate::icon::header(&cc.egui_ctx),
             graph_selection: None,
             editor: Default::default(),
             view: View::Mixer,
@@ -866,6 +868,7 @@ fn header(ui: &mut egui::Ui, gui: &mut Gui) {
     ui.spacing_mut().interact_size.y = 32.;
     ui.spacing_mut().button_padding.x = if ui.available_width() < 980. { 7. } else { 14. };
     ui.horizontal(|ui| {
+        ui.image((gui.logo.id(), Vec2::splat(32.)));
         ui.label(RichText::new("MixWire").strong().size(20.));
         ui.add_space(12.);
         ui.selectable_value(&mut gui.view, View::Mixer, "Mixer");
@@ -2284,6 +2287,7 @@ pub fn run(
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("MixWire")
+            .with_icon(crate::icon::window())
             .with_app_id("io.github.ejb1123.MixWire")
             .with_inner_size([1280.0, 760.0])
             .with_min_inner_size([900.0, 520.0]),

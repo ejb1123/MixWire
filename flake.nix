@@ -28,7 +28,7 @@
         buildInputs = libDeps ++ guiRuntimeLibs;
         postInstall = ''
           install -Dm644 packaging/*.desktop -t "$out/share/applications"
-          install -Dm644 packaging/*.svg -t "$out/share/icons/hicolor/scalable/apps"
+          bash packaging/install-icons.sh "$out"
         '';
         postFixup = ''
           wrapProgram $out/bin/mixwire --set MIXWIRE_LAUNCHER "$out/bin/mixwire" --prefix LD_LIBRARY_PATH : ${guiLibPath}

@@ -43,8 +43,8 @@ impl ksni::Tray for Tray {
     fn title(&self) -> String {
         "MixWire".into()
     }
-    fn icon_name(&self) -> String {
-        "audio-input-microphone".into()
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        crate::icon::tray()
     }
     fn activate(&mut self, _: i32, _: i32) {
         self.open();
