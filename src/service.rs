@@ -73,6 +73,7 @@ struct Frame {
     locked: bool,
     gate: bool,
     reduction: f32,
+    unity_status: BTreeMap<String, String>,
     shortcuts: String,
     blocked: bool,
     focus: bool,
@@ -245,6 +246,7 @@ impl Client {
             .filter_map(|k| frame.defaults.get(k).map(|v| (k, v.clone())))
             .collect();
         *sh.mic_policy.lock().unwrap() = frame.policy;
+        *sh.unity_status.lock().unwrap() = frame.unity_status;
         *sh.shortcut_status.lock().unwrap() = frame.shortcuts;
         sh.talk_blocked.store(frame.blocked, Relaxed);
         for e in frame.errors {
@@ -289,7 +291,14 @@ pub fn handle(sh: &Shared, action: Action) {
             } else {
                 -1.
             };
-            for ch in channels.iter().filter(|c| c.port.kind == Kind::Speakers) {
+            let link = sh.unity.lock().unwrap().desktop.clone();
+            let target = link
+                .as_ref()
+                .filter(|(bus, _)| sh.defaults.lock().unwrap().get("sink") == Some(bus))
+                .map(|(_, out)| out);
+            for ch in channels.iter().filter(|c| {
+                c.port.kind == Kind::Speakers && target.is_none_or(|id| &c.node_name == id)
+            }) {
                 ch.gain_db
                     .store((ch.gain_db.load() + step).clamp(-60., 12.));
             }
@@ -430,6 +439,7 @@ pub fn serve(
                 nodes: sh.nodes.lock().unwrap().clone(),
                 links: sh.links.lock().unwrap().clone(),
                 policy: sh.mic_policy.lock().unwrap().clone(),
+                unity_status: sh.unity_status.lock().unwrap().clone(),
                 shortcuts: sh.shortcut_status.lock().unwrap().clone(),
                 blocked: sh.talk_blocked.load(Relaxed),
                 errors: std::mem::take(&mut *sh.errors.lock().unwrap()),

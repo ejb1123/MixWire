@@ -332,6 +332,73 @@ pub fn run(cfg: Config, shared: Arc<Shared>, rx: pw::channel::Receiver<Command>)
         .register();
 
     // Registry mirror: nodes and links for the routing UI, plus the metadata bind.
+    let unity = Rc::new(RefCell::new(crate::unity::Manager::default()));
+    // A stream and a client setting its Props cannot share a core. The
+    // server waits for the stream owner to acknowledge the client's write.
+    let volume_core = context.connect(None)?;
+    let volumes = Rc::new(volume_core.get_registry()?);
+    let _volume_listener = {
+        let add = unity.clone();
+        let remove = unity.clone();
+        let weak = Rc::downgrade(&volumes);
+        volumes
+            .add_listener_local()
+            .global(move |global| {
+                if global.type_ != pw::types::ObjectType::Node {
+                    return;
+                }
+                let Some(props) = global.props else { return };
+                if !matches!(
+                    props.get("media.class"),
+                    Some("Audio/Sink" | "Audio/Source" | "Audio/Source/Virtual")
+                ) && !props
+                    .get("node.name")
+                    .is_some_and(|s| s.starts_with("voicemeter."))
+                {
+                    return;
+                }
+                if let Some(reg) = weak.upgrade() {
+                    if let Ok(node) = reg.bind::<pw::node::Node, _>(global) {
+                        add.borrow_mut().add(global.id, node);
+                    }
+                }
+            })
+            .global_remove(move |id| remove.borrow_mut().remove(id))
+            .register()
+    };
+    // Drain pending restores before the control connection goes away. Bound
+    // the wait in case the server has already stopped servicing requests.
+    let stopping = Rc::new(std::cell::Cell::new(None));
+    let pending = Rc::new(std::cell::Cell::new(None));
+    let _drained = {
+        let pending = pending.clone();
+        let ml = mainloop.clone();
+        volume_core
+            .add_listener_local()
+            .done(move |id, seq| {
+                if id == 0 && pending.get() == Some(seq) {
+                    ml.quit();
+                }
+            })
+            .register()
+    };
+    let timer = {
+        let stopping = stopping.clone();
+        let ml = mainloop.clone();
+        let manager = unity.clone();
+        let state = shared.clone();
+        mainloop.loop_().add_timer(move |_| {
+            if let Some(deadline) = stopping.get() {
+                if Instant::now() >= deadline {
+                    ml.quit();
+                }
+            } else {
+                manager.borrow_mut().update(&state);
+            }
+        })
+    };
+    let interval = Some(std::time::Duration::from_millis(40));
+    timer.update_timer(interval, interval).into_result()?;
     let registry = Rc::new(core.get_registry()?);
     let _registry_listener = {
         let registry_weak = Rc::downgrade(&registry);
@@ -454,7 +521,14 @@ pub fn run(cfg: Config, shared: Arc<Shared>, rx: pw::channel::Receiver<Command>)
     let live = RefCell::new(nodes);
     let _rx =
         rx.attach(mainloop.loop_(), move |cmd| match cmd {
-            Command::Quit => ml.quit(),
+            Command::Quit => {
+                stopping.set(Some(Instant::now() + std::time::Duration::from_millis(500)));
+                unity.borrow_mut().release();
+                match volume_core.sync(0) {
+                    Ok(seq) => pending.set(Some(seq)),
+                    Err(_) => ml.quit(),
+                }
+            }
             Command::Reconcile => update(),
             Command::MixerOnly(node, enable) => {
                 if !shared.all_channels().iter().any(|ch| {
@@ -709,7 +783,7 @@ fn playback(stream: &StreamRef, d: &mut Data) {
         }
     }
     d.rack.run(out, stride / 4, d.ch.fx.load());
-    if d.ch.muted.load(Relaxed) {
+    if d.ch.muted.load(Relaxed) || d.ch.desktop_mute.load(Relaxed) {
         out.fill(0.);
     }
     d.ch.peak.fetch_max_nonneg(block_peak(out));

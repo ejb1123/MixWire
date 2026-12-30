@@ -100,6 +100,7 @@ pub struct Channel {
     pub node_name: String,
     pub gain_db: AtomicF32,
     pub muted: AtomicBool,
+    pub desktop_mute: AtomicBool,
     pub fx: crate::effects::Controls,
     pub position: Mutex<Option<[f32; 2]>>,
     /// Block peak, max-accumulated by RT, swapped to 0 by the UI.
@@ -121,6 +122,7 @@ impl Channel {
             port,
             gain_db: AtomicF32::new(0.0),
             muted: AtomicBool::new(false),
+            desktop_mute: AtomicBool::new(false),
             fx: Default::default(),
             position: Mutex::new(None),
             peak: AtomicF32::new(0.0),
@@ -133,7 +135,7 @@ impl Channel {
 
     #[inline]
     pub fn gain_lin(&self) -> f32 {
-        if self.muted.load(Relaxed) {
+        if self.muted.load(Relaxed) || self.desktop_mute.load(Relaxed) {
             0.0
         } else {
             db_to_lin(self.gain_db.load())
@@ -209,6 +211,8 @@ pub struct Shared {
     pub mic_mute: AtomicBool,
     pub talk_blocked: AtomicBool,
     pub ptt: AtomicBool,
+    pub unity: Mutex<crate::unity::Policy>,
+    pub unity_status: Mutex<BTreeMap<String, String>>,
     pub shortcuts: AtomicBool,
     pub shortcut_status: Mutex<String>,
     pub gain_reduction_db: AtomicF32,
@@ -238,6 +242,8 @@ impl Shared {
             mic_mute: AtomicBool::new(false),
             talk_blocked: AtomicBool::new(false),
             ptt: AtomicBool::new(false),
+            unity: Default::default(),
+            unity_status: Default::default(),
             shortcuts: AtomicBool::new(false),
             shortcut_status: Mutex::new(String::new()),
             gain_reduction_db: AtomicF32::new(0.0),

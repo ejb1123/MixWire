@@ -12,6 +12,7 @@ mod service;
 mod session;
 mod shared;
 mod ui;
+mod unity;
 
 use anyhow::{Context, Result};
 use clap::Parser;

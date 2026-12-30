@@ -38,9 +38,13 @@ cat > mix.session.json <<'JSON'
  "strips":{"voicemeter.game":{"gain_db":0,"muted":false,"main":false,"stream":true}}}
 JSON
 bin="$cd_root/target/debug/mixwire"
+if [[ ${MIXWIRE_UNITY_TEST:-0} == 1 ]]; then
+    source "$cd_root/tests/unity.sh"
+    exit
+fi
 if [[ ${MIXWIRE_BACKGROUND_TEST:-0} == 1 ]]; then
     unset WAYLAND_DISPLAY
-    Xvfb -displayfd 3 -screen 0 1280x760x24 -nolisten tcp 3>display &
+    Xvfb -noreset -displayfd 3 -screen 0 1280x760x24 -nolisten tcp 3>display &
     for _ in {1..50}; do [[ -s display ]] && break; sleep .1; done
     export DISPLAY=":$(cat display)"
     "$bin" --config mix.toml --engine >report &

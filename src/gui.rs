@@ -139,6 +139,7 @@ impl StripEditor {
         ch: &Channel,
         width: f32,
         device: Option<&NodeInfo>,
+        shared: &Shared,
         current: bool,
         tx: &CommandSender,
     ) {
@@ -219,6 +220,11 @@ impl StripEditor {
                         ui.close();
                     }
                     ui.separator();
+                }
+                if !ch.port.kind.virtual_device() {
+                    if let Some(node) = device {
+                        unity_device(ui, shared, ch, node);
+                    }
                 }
                 if ui.button("Effects…").clicked() {
                     self.fx = Some(id.clone());
@@ -998,11 +1004,31 @@ fn strip_ui(
                         .get(n.default_direction().unwrap())
                         == Some(&n.name)
                 });
-                editor.title(ui, &ch, w, device.as_ref(), current, tx);
-                let caption = if kind == Kind::Capture && shared.mic_mute.load(Relaxed) {
+                editor.title(ui, &ch, w, device.as_ref(), shared, current, tx);
+                let status = shared.unity_status.lock().unwrap();
+                let caption = if status
+                    .get(&ch.node_name)
+                    .is_some_and(|s| s == "System muted")
+                    || (kind == Kind::Speakers
+                        && status.get("desktop").is_some_and(|s| s == "System muted")
+                        && shared
+                            .unity
+                            .lock()
+                            .unwrap()
+                            .desktop
+                            .as_ref()
+                            .is_some_and(|(_, out)| out == &ch.node_name))
+                {
+                    "System muted"
+                } else if kind == Kind::Capture && shared.mic_mute.load(Relaxed) {
                     "Mics muted"
                 } else if kind == Kind::Capture && shared.talk_blocked.load(Relaxed) {
                     "PTT closed"
+                } else if status
+                    .get(&ch.node_name)
+                    .is_some_and(|s| s.starts_with("0 dB"))
+                {
+                    "Unity · 0 dB"
                 } else if current {
                     match kind {
                         Kind::Capture | Kind::Recording => "System mic",
@@ -1023,6 +1049,7 @@ fn strip_ui(
                     )
                     .truncate(),
                 );
+                drop(status);
                 strip_picker(ui, &ch, shared, tx, w);
                 ui.add_space(6.);
                 let outputs = graph.active().filter(|c| !c.port.kind.input()).count();
@@ -1605,6 +1632,8 @@ fn routing_panel(ui: &mut egui::Ui, gui: &mut Gui) {
     egui::ScrollArea::vertical()
         .id_salt("routing-page")
         .show(ui, |ui| {
+            desktop_fader(ui, &gui.shared, defaults.get("sink"));
+            ui.separator();
             mixer_only(ui, gui, &vm_mic, defaults.get("source"));
             ui.separator();
             ui.columns(2, |columns| {
@@ -1627,6 +1656,9 @@ fn routing_panel(ui: &mut egui::Ui, gui: &mut Gui) {
                             (&hw_sources, gui.shared.source_of(id))
                         };
                         route_combo(ui, gui, (&ch.name, id), id, current, options, &nodes);
+                        if let Some(node) = current.and_then(|p| find_node(&nodes, p)) {
+                            unity_device(ui, &gui.shared, ch, node);
+                        }
                     }
                     ui.add_space(12.);
                     ui.separator();
@@ -2395,5 +2427,101 @@ fn settings(ctx: &egui::Context, gui: &mut Gui) {
         });
     if !open {
         gui.fx_panel = None;
+    }
+}
+
+fn unity_device(ui: &mut egui::Ui, sh: &Shared, ch: &Channel, device: &NodeInfo) {
+    if device.is_ours() || device.name.is_empty() || device.default_direction().is_none() {
+        return;
+    }
+    let enabled = sh.unity.lock().unwrap().devices.contains(&device.name);
+    ui.horizontal_wrapped(|ui|{
+        if enabled{
+            ui.strong("Unity gain");
+            if let Some(text)=sh.unity_status.lock().unwrap().get(&ch.node_name){
+                ui.colored_label(if text.starts_with("0 dB"){GREEN}else{YELLOW},text);
+            }
+            if ui.button("Turn off").clicked(){sh.unity.lock().unwrap().devices.remove(&device.name);}
+        }else{
+            ui.menu_button("Unity gain…",|ui|{
+                ui.set_width(295.);
+                ui.strong(device.label());
+                ui.label("Hold this device and its MixWire streams at 100% (0 dB). This also affects other apps using this device. System mute still works.");
+                ui.colored_label(YELLOW,if ch.port.kind.input(){"Input sensitivity may increase. Check your recording level."}else{"Volume may jump. Lower your headphones or speakers first."});
+                if ui.button("Enable for this device").clicked(){
+                    sh.unity.lock().unwrap().devices.insert(device.name.clone());
+                    ui.close();
+                }
+            });
+        }
+    });
+}
+
+fn desktop_fader(ui: &mut egui::Ui, sh: &Shared, default: Option<&String>) {
+    let channels = sh.all_channels();
+    let selected = sh.unity.lock().unwrap().desktop.clone();
+    let bus = channels
+        .iter()
+        .find(|c| c.port.kind == Kind::PlaybackBus && Some(&c.node_name) == default);
+    let master = selected
+        .as_ref()
+        .and_then(|(_, out)| channels.iter().find(|c| &c.node_name == out));
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Desktop volume");
+        egui::ComboBox::from_id_salt("desktop-fader")
+            .width(196.)
+            .selected_text(
+                master
+                    .map(|ch| ch.name.as_str())
+                    .unwrap_or(if selected.is_some() {
+                        "Output unavailable"
+                    } else {
+                        "System control"
+                    }),
+            )
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(selected.is_none(), "System control")
+                    .clicked()
+                {
+                    sh.unity.lock().unwrap().desktop = None;
+                }
+                if let Some(bus) = bus {
+                    for out in channels.iter().filter(|c| c.port.kind == Kind::Speakers) {
+                        let pair = (bus.node_name.clone(), out.node_name.clone());
+                        if ui
+                            .selectable_label(selected.as_ref() == Some(&pair), &out.name)
+                            .clicked()
+                        {
+                            sh.unity.lock().unwrap().desktop = Some(pair);
+                        }
+                    }
+                }
+            });
+        if let Some((name, _)) = &selected {
+            if default != Some(name) {
+                ui.colored_label(YELLOW, "Paused · desktop output changed");
+            } else if let Some(status) = sh.unity_status.lock().unwrap().get("desktop") {
+                ui.label(status);
+            }
+        } else if bus.is_none() {
+            ui.weak("Select a MixWire desktop output to link a fader.");
+        }
+    });
+    if bus.is_some() {
+        ui.weak("Link the desktop slider and mute to a hardware output. This affects its entire mix and removes desktop attenuation from other sends on this bus.");
+    }
+    let saved = sh.unity.lock().unwrap().devices.clone();
+    if !saved.is_empty() {
+        ui.collapsing(format!("Unity gain devices ({})", saved.len()), |ui| {
+            for id in saved {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Turn off").clicked() {
+                        sh.unity.lock().unwrap().devices.remove(&id);
+                    }
+                    ui.label(&id);
+                });
+            }
+        });
     }
 }

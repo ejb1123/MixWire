@@ -76,6 +76,18 @@ Open **Routing** and select **Desktop output** or **System microphone**, or use 
 
 These controls change WirePlumber's system defaults immediately. Choosing a mixer device pins the corresponding hardware strips to their current devices so they keep working. Select **System default** on a hardware strip to resume following changes. Hardware assignments autosave. Profiles do not override system defaults.
 
+### Unity gain and desktop volume
+
+In **Routing**, open **Unity gain** under a connected hardware input or output. The same control is in each hardware strip’s **…** menu. Lower your speakers before enabling it. The device and its connected MixWire streams will return to 100% (0 dB) when their PipeWire sliders move. **System mute still works.** Other apps using the same hardware share its device level. Analog preamps and physical controls remain device dependent.
+
+The setting follows the device name across reconnects and saves with the profile. **Unity gain devices** lets you remove a saved choice even while the device is unplugged. Turning it off or stopping the engine normally restores the previous levels on connected nodes when possible. A crash or unplug can leave a device at 100%.
+
+To use the desktop volume keys as your master, choose a MixWire virtual input as **Desktop output**, route it to your speakers and choose the corresponding hardware strip under **Desktop volume**. The desktop slider now controls that entire output mix, including other inputs. The virtual input passes audio at unity to other sends, so check their levels before linking. Desktop mute silences the bus and linked output without changing strip mute switches. A different desktop default pauses the link. Select **System control** to unlink.
+
+The link uses the PipeWire channel mixer and requires support for its volume limits. Desktop changes are capped at 0 dB. MixWire can still boost the strip above unity. The tray and volume shortcuts adjust the selected output while its bus is the desktop default.
+
+Run `MIXWIRE_UNITY_TEST=1 bash tests/pipewire.sh` after building to verify gain, mute, independent sends and restoration on simulated devices.
+
 ### Mixer-only microphones (optional, Linux)
 
 Tested on PipeWire 1.6.11 and WirePlumber 0.5.19 with the standard user sockets. This changes per-user audio policy for all desktop apps. Avoid installing it on machines with custom socket or access policies. Leave it off if you need uninterrupted access to a physical mic.

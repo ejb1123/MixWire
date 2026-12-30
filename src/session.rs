@@ -12,6 +12,7 @@ pub struct Session {
     strips: BTreeMap<String, Strip>,
     monitor_db: f32,
     strip_width: u32,
+    unity: crate::unity::Policy,
     shortcuts: bool,
     mic_mute: bool,
     ptt: bool,
@@ -52,6 +53,7 @@ impl Session {
             routes: shared.routes.lock().unwrap().clone(),
             monitor_db: shared.monitor_gain_db.load(),
             strip_width: shared.strip_width.load(Relaxed),
+            unity: shared.unity.lock().unwrap().clone(),
             shortcuts: shared.shortcuts.load(Relaxed),
             mic_mute: shared.mic_mute.load(Relaxed),
             ptt: shared.ptt.load(Relaxed),
@@ -133,6 +135,7 @@ impl Session {
     }
     pub fn apply_settings(&self, shared: &Shared) {
         shared.strip_width.store(self.strip_width, Relaxed);
+        *shared.unity.lock().unwrap() = self.unity.clone();
         shared.shortcuts.store(self.shortcuts, Relaxed);
         shared.mic_mute.store(self.mic_mute, Relaxed);
         sh_ptt(shared, self.ptt);
@@ -486,6 +489,9 @@ impl Session {
         if previous.is_none_or(|s| s.strip_width != self.strip_width) {
             shared.strip_width.store(self.strip_width, Relaxed);
         }
+        if previous.is_none_or(|s| s.unity != self.unity) {
+            *shared.unity.lock().unwrap() = self.unity.clone();
+        }
         if previous.is_none_or(|s| s.shortcuts != self.shortcuts) {
             shared.shortcuts.store(self.shortcuts, Relaxed);
         }
@@ -529,4 +535,26 @@ fn window_updates_do_not_undo_shortcuts() {
     assert!(!sh.mic_mute.load(Relaxed));
     assert!(mic.muted.load(Relaxed));
     assert_eq!(sh.strip_width.load(Relaxed), 92);
+}
+
+#[test]
+fn unity_is_opt_in_and_survives_profiles() {
+    let original = Shared::new(&Default::default());
+    let legacy = serde_json::from_str::<Session>("{}").unwrap();
+    assert!(legacy.unity.devices.is_empty() && legacy.unity.desktop.is_none());
+    let mut policy = crate::unity::Policy::default();
+    policy.devices.insert("alsa_input.test".into());
+    policy.desktop = Some(("voicemeter.game".into(), "voicemeter.master".into()));
+    *original.unity.lock().unwrap() = policy.clone();
+    let bytes = serde_json::to_vec(&Session::current(&original)).unwrap();
+    let restored = Shared::new(&Default::default());
+    serde_json::from_slice::<Session>(&bytes)
+        .unwrap()
+        .apply_settings(&restored);
+    assert!(*restored.unity.lock().unwrap() == policy);
+    let prev = Session::current(&restored);
+    let mut off = prev.clone();
+    off.unity = Default::default();
+    off.controls(&restored, Some(&prev)).unwrap();
+    assert!(restored.unity.lock().unwrap().devices.is_empty());
 }
