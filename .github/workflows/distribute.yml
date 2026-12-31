@@ -26,7 +26,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libpipewire-0.3-dev libclang-dev pkg-config rpm
           rustup update stable
-      - run: cargo +stable test --locked
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: cargo +stable test --release --locked
       - run: cargo +stable build --release --locked
       - run: bash packaging/distro.sh
       - uses: actions/upload-artifact@v4
@@ -86,7 +87,9 @@ jobs:
       - run: |
           rustup update stable
           rustup target add --toolchain stable x86_64-apple-darwin aarch64-apple-darwin
-      - run: cargo +stable test --locked
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: |
+          cargo +stable test --release --locked --target "$(rustc +stable -vV | awk '/^host:/ {print $2}')"
       - run: cargo +stable build --locked --release --target aarch64-apple-darwin --target x86_64-apple-darwin
       - run: |
           bash packaging/macos.sh
@@ -103,6 +106,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: packages
@@ -113,8 +118,8 @@ jobs:
           cp packages/linux/*.{deb,rpm,tar.gz} dist/
           cp packages/arch/* packages/nix/* packages/mac/* dist/
           (cd dist && sha256sum * > SHA256SUMS && sha256sum -c SHA256SUMS)
-          sed -i "s/@TAG@/$TAG/g" packaging/release.md
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "MixWire $TAG" --notes-file packaging/release.md dist/*
+          sed "s/@TAG@/$TAG/g" packaging/release.md > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "MixWire $TAG" --notes-file "$RUNNER_TEMP/notes.md" dist/*
           mkdir -p Casks
           cp dist/mixwire.rb Casks/
           git config user.name 'github-actions[bot]'
