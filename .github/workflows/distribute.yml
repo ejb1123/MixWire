@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: distribute-${{ inputs.tag }}
+  group: distribute-${{ inputs.tag }}-${{ github.sha }}
   cancel-in-progress: false
 env:
   TAG: ${{ inputs.tag }}
@@ -45,7 +45,7 @@ jobs:
           path: dist
       - run: |
           docker run --rm -v "$PWD/dist:/dist" archlinux:base-devel bash -ec '
-            pacman -Syu --noconfirm --needed pipewire wireplumber libxkbcommon libx11 libxcursor libxi libxrandr wayland fontconfig vulkan-icd-loader
+            pacman -Syu --noconfirm --needed libgcc pipewire wireplumber libxkbcommon libx11 libxcursor libxi libxrandr wayland fontconfig vulkan-icd-loader
             mkdir /build
             cd /build
             tar xf /dist/mixwire-bin-aur.tar.gz
@@ -88,6 +88,8 @@ jobs:
           rustup update stable
           rustup target add --toolchain stable x86_64-apple-darwin aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
       - run: |
           cargo +stable test --release --locked --target "$(rustc +stable -vV | awk '/^host:/ {print $2}')"
       - run: cargo +stable build --locked --release --target aarch64-apple-darwin --target x86_64-apple-darwin
@@ -117,7 +119,7 @@ jobs:
           mkdir dist
           cp packages/linux/*.{deb,rpm,tar.gz} dist/
           cp packages/arch/* packages/nix/* packages/mac/* dist/
-          (cd dist && sha256sum * > SHA256SUMS && sha256sum -c SHA256SUMS)
+          (cd dist && sha256sum -- * > SHA256SUMS && sha256sum -c SHA256SUMS)
           sed "s/@TAG@/$TAG/g" packaging/release.md > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" --target "$GITHUB_SHA" --title "MixWire $TAG" --notes-file "$RUNNER_TEMP/notes.md" dist/*
           mkdir -p Casks

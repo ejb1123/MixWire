@@ -7,7 +7,7 @@ contents="$work/disk/MixWire.app/Contents"
 icons="$work/MixWire.iconset"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$icons" target/dist
 lipo -create target/{aarch64,x86_64}-apple-darwin/release/mixwire -output "$contents/MacOS/mixwire"
-lipo -verify_arch arm64 x86_64 "$contents/MacOS/mixwire"
+lipo "$contents/MacOS/mixwire" -verify_arch arm64 x86_64
 for n in 16 32 128 256 512; do
   for scale in 1 2; do
     px=$((n*scale))

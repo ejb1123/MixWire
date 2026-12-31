@@ -5,7 +5,7 @@ pkgdesc='Desktop audio mixer and microphone processor for PipeWire'
 arch=('x86_64')
 url='https://github.com/ejb1123/MixWire'
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'pipewire' 'wireplumber' 'libxkbcommon' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'wayland' 'fontconfig' 'vulkan-icd-loader')
+depends=('glibc' 'libgcc' 'pipewire' 'wireplumber' 'libxkbcommon' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'wayland' 'fontconfig' 'vulkan-icd-loader')
 provides=("mixwire=$pkgver")
 conflicts=('mixwire')
 options=('!strip' '!debug')
