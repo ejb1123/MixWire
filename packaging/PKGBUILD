@@ -1,0 +1,18 @@
+pkgname=mixwire-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Desktop audio mixer and microphone processor for PipeWire'
+arch=('x86_64')
+url='https://github.com/ejb1123/MixWire'
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'pipewire' 'wireplumber' 'libxkbcommon' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'wayland' 'fontconfig' 'vulkan-icd-loader')
+provides=("mixwire=$pkgver")
+conflicts=('mixwire')
+options=('!strip' '!debug')
+source=("$url/releases/download/v$pkgver/mixwire-$pkgver-linux-x86_64.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+    cp -r "$srcdir/usr" "$pkgdir/"
+    mv "$pkgdir/usr/share/licenses/mixwire" "$pkgdir/usr/share/licenses/$pkgname"
+}

@@ -1,0 +1,125 @@
+name: Linux and Homebrew release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag matching Cargo.toml
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: distribute-${{ inputs.tag }}
+  cancel-in-progress: false
+env:
+  TAG: ${{ inputs.tag }}
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$TAG" = "v$(awk -F'"' '/^version = /{print $2;exit}' Cargo.toml)"
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libclang-dev pkg-config rpm
+          rustup update stable
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --release --locked
+      - run: bash packaging/distro.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: target/dist/
+          if-no-files-found: error
+  arch:
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - run: |
+          docker run --rm -v "$PWD/dist:/dist" archlinux:base-devel bash -ec '
+            pacman -Syu --noconfirm --needed pipewire wireplumber libxkbcommon libx11 libxcursor libxi libxrandr wayland fontconfig vulkan-icd-loader
+            mkdir /build
+            cd /build
+            tar xf /dist/mixwire-bin-aur.tar.gz
+            cp /dist/mixwire-*-linux-x86_64.tar.gz mixwire-bin/
+            chown -R nobody /build
+            cd mixwire-bin
+            runuser -u nobody -- makepkg --printsrcinfo > .SRCINFO
+            runuser -u nobody -- makepkg --cleanbuild
+            pacman -U --noconfirm ./*.pkg.tar.zst
+            mixwire --version
+            cp ./*.pkg.tar.zst /dist/
+            cd ..
+            tar czf /dist/aur.tar.gz mixwire-bin/PKGBUILD mixwire-bin/.SRCINFO
+          '
+          mkdir out
+          mv dist/*.pkg.tar.zst out/
+          mv dist/aur.tar.gz out/mixwire-bin-aur.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: out/
+  nix:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - run: |
+          nix build --no-update-lock-file -L
+          result/bin/mixwire --version
+          git archive --format=tar.gz --prefix="mixwire-${TAG#v}/" -o "mixwire-$TAG-nix.tar.gz" HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nix
+          path: '*-nix.tar.gz'
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup update stable
+          rustup target add --toolchain stable x86_64-apple-darwin aarch64-apple-darwin
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --locked --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - run: |
+          bash packaging/macos.sh
+          bash packaging/cask.sh
+          ruby -c target/dist/mixwire.rb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: target/dist/
+  publish:
+    needs: [linux, arch, nix, mac]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist
+          cp packages/linux/*.{deb,rpm,tar.gz} dist/
+          cp packages/arch/* packages/nix/* packages/mac/* dist/
+          (cd dist && sha256sum * > SHA256SUMS && sha256sum -c SHA256SUMS)
+          sed -i "s/@TAG@/$TAG/g" packaging/release.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "MixWire $TAG" --notes-file packaging/release.md dist/*
+          mkdir -p Casks
+          cp dist/mixwire.rb Casks/
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Casks/mixwire.rb
+          git commit -m "Update MixWire Homebrew cask to $TAG"
+          git pull --rebase origin main
+          git push origin HEAD:main
