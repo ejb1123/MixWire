@@ -94,6 +94,9 @@ fn peers(ch: &Channel, shared: &Shared) -> String {
         .filter(|s| !s.is_empty())
         .collect::<std::collections::BTreeSet<_>>();
     if peers.is_empty() {
+        if !cfg!(target_os = "linux") {
+            return ch.state();
+        }
         return match ch.port.kind {
             Kind::PlaybackBus => "Assign app",
             Kind::Recording => "Assign app",
@@ -143,6 +146,8 @@ impl StripEditor {
         current: bool,
         tx: &CommandSender,
     ) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = (device, shared, current, tx);
         let id = &ch.node_name;
         if matches!(&self.action,Some(MixerEdit::Rename(key)) if key==id) {
             ui.horizontal(|ui| {
@@ -205,6 +210,7 @@ impl StripEditor {
             }
             let mut options = |ui: &mut egui::Ui| {
                 ui.set_min_width(126.);
+                #[cfg(target_os = "linux")]
                 if let Some(node) = device {
                     let label = if node.default_direction() == Some("source") {
                         "Set as system microphone"
@@ -221,6 +227,7 @@ impl StripEditor {
                     }
                     ui.separator();
                 }
+                #[cfg(target_os = "linux")]
                 if !ch.port.kind.virtual_device() {
                     if let Some(node) = device {
                         unity_device(ui, shared, ch, node);
@@ -302,7 +309,7 @@ fn mixer_edit_bar(ui: &mut egui::Ui, gui: &mut Gui, graph: &Graph) {
                                 if std::mem::take(&mut edit.focus) {
                                     field.request_focus();
                                 }
-                                if !kind.virtual_device() {
+                                if kind.uses_endpoint() {
                                     let nodes: Vec<_> = gui
                                         .shared
                                         .nodes
@@ -658,7 +665,9 @@ struct Gui {
     desktop_open: bool,
     desktop_message: String,
     save_failed: bool,
+    #[cfg(target_os = "linux")]
     policy_installed: bool,
+    #[cfg(target_os = "linux")]
     policy_message: String,
     shared: Arc<Shared>,
     tx: CommandSender,
@@ -706,7 +715,9 @@ impl Gui {
             desktop_open: false,
             desktop_message: String::new(),
             save_failed: false,
+            #[cfg(target_os = "linux")]
             policy_installed: crate::policy::installed(),
+            #[cfg(target_os = "linux")]
             policy_message: String::new(),
             strips: shared
                 .all_channels()
@@ -791,7 +802,7 @@ impl Gui {
                             self.editor.error = e.to_string();
                             format!("Could not apply changes: {e}")
                         }
-                        Err(_) => "PipeWire engine disconnected".into(),
+                        Err(_) => "Audio engine disconnected".into(),
                     };
                 }
             }
@@ -861,7 +872,9 @@ impl eframe::App for Gui {
             egui::Window::new("Audio diagnostics").open(&mut open).resizable(true).vscroll(true).hscroll(true)
                 .show(root.ctx(), |ui| {
                     ui.label("Each audio block has a deadline. High processing times or missed blocks can cause clicks.");
-                    ui.label(format!("{} Hz   •   {}   •   CPU {:.1}%   •   Memory locked: {}", self.shared.rate,self.client.rt,self.client.cpu,self.shared.mlocked.load(Relaxed)));
+                    let mut summary=format!("{} Hz   •   {}   •   CPU {:.1}%",self.shared.rate,self.client.rt,self.client.cpu);
+                    if cfg!(target_os="linux"){summary.push_str(&format!("   •   Memory locked: {}",self.shared.mlocked.load(Relaxed)));}
+                    ui.label(summary);
                     perf_panel(ui, self);
                 });
             self.diagnostics = open;
@@ -1295,13 +1308,27 @@ fn set_route(shared: &Shared, tx: &CommandSender, key: String, target: Option<St
     rules.insert(key, target.unwrap_or_else(|| "-1".into()));
     drop(rules);
     if tx.send(Command::Reconcile).is_err() {
-        shared.push_error("PipeWire engine disconnected".into());
+        shared.push_error("Audio engine disconnected".into());
     }
 }
 
+fn fallback_label(kind: Kind) -> &'static str {
+    if kind.virtual_device() {
+        "Unassigned"
+    } else {
+        "System default"
+    }
+}
 fn eligible(kind: Kind, n: &NodeInfo) -> bool {
     if n.is_ours() || n.name.is_empty() && n.app_name.is_empty() {
         return false;
+    }
+    if !cfg!(target_os = "linux") {
+        return match kind {
+            Kind::Capture => n.media_class == "Audio/Source",
+            Kind::PlaybackBus => n.default_direction() == Some("source"),
+            Kind::Recording | Kind::Speakers => n.default_direction() == Some("sink"),
+        };
     }
     match kind {
         Kind::Capture => matches!(
@@ -1323,7 +1350,7 @@ fn hardware_picker(
 ) -> bool {
     let options: Vec<_> = nodes.iter().filter(|n| eligible(kind, n)).collect();
     let label = if target.is_empty() {
-        "System default".to_owned()
+        fallback_label(kind).to_owned()
     } else {
         options
             .iter()
@@ -1338,7 +1365,7 @@ fn hardware_picker(
         .selected_text(&label)
         .show_ui(ui, |ui| {
             ui.set_min_width(280.);
-            ui.selectable_value(target, String::new(), "System default");
+            ui.selectable_value(target, String::new(), fallback_label(kind));
             for n in &options {
                 ui.selectable_value(target, n.name.clone(), n.label())
                     .on_hover_text(&n.name);
@@ -1378,14 +1405,17 @@ fn strip_picker(ui: &mut egui::Ui, ch: &Channel, shared: &Shared, tx: &CommandSe
                     .collect();
                 let mut seen = std::collections::BTreeSet::new();
                 let rules = shared.routes.lock().unwrap().clone();
-                if !kind.virtual_device() {
+                if kind.uses_endpoint() {
                     let key = ch.port.route_key();
                     let assigned = rules
                         .get(&key)
                         .map(String::as_str)
                         .unwrap_or(&ch.port.target);
                     if ui
-                        .selectable_label(assigned.is_empty() || assigned == "-1", "System default")
+                        .selectable_label(
+                            assigned.is_empty() || assigned == "-1",
+                            fallback_label(kind),
+                        )
                         .clicked()
                     {
                         set_route(shared, tx, key.clone(), None);
@@ -1448,7 +1478,7 @@ fn strip_picker(ui: &mut egui::Ui, ch: &Channel, shared: &Shared, tx: &CommandSe
 fn editable_layout(graph: &Graph, shared: &Shared) -> Layout {
     let mut layout = graph.layout();
     let rules = shared.routes.lock().unwrap();
-    for port in layout.ports.iter_mut().filter(|p| !p.kind.virtual_device()) {
+    for port in layout.ports.iter_mut().filter(|p| p.kind.uses_endpoint()) {
         if let Some(name) = rules.get(&port.route_key()) {
             port.target = if name == "-1" {
                 String::new()
@@ -1460,11 +1490,13 @@ fn editable_layout(graph: &Graph, shared: &Shared) -> Layout {
     layout
 }
 
+#[cfg(target_os = "linux")]
 fn find_node(nodes: &[NodeInfo], id: u32) -> Option<&NodeInfo> {
     nodes.iter().find(|n| n.id == id)
 }
 
 /// Dropdown that routes `node_id` to one of `options` (or back to the default) via WirePlumber.
+#[cfg(target_os = "linux")]
 fn route_combo(
     ui: &mut egui::Ui,
     gui: &Gui,
@@ -1524,6 +1556,7 @@ fn route_combo(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn mixer_only(ui: &mut egui::Ui, gui: &mut Gui, mics: &[&NodeInfo], default: Option<&String>) {
     let state = gui.shared.mic_policy.lock().unwrap().clone();
     let active = mics
@@ -1567,6 +1600,49 @@ fn mixer_only(ui: &mut egui::Ui, gui: &mut Gui, mics: &[&NodeInfo], default: Opt
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn routing_panel(ui: &mut egui::Ui, gui: &mut Gui) {
+    ui.horizontal(|ui| {
+        ui.heading(if cfg!(windows) {
+            "WASAPI routing"
+        } else {
+            "Core Audio routing"
+        });
+        if ui.button("Open sound settings").clicked() {
+            if let Err(e) = crate::desktop::sound_settings() {
+                gui.shared.push_error(e.to_string());
+            }
+        }
+    });
+    ui.label("Choose a microphone and speakers for hardware strips. Virtual strips need an installed audio cable. Use a separate cable for each direction.");
+    ui.label("From apps · Send the app to the cable’s playback device and select its recording device here.");
+    ui.label("To apps · Select the cable’s playback device here and its recording device as the app’s microphone.");
+    if cfg!(windows) {
+        ui.label("Desktop audio captures everything playing on a Windows output. Monitor through a different device.");
+    }
+    let graph = gui.shared.graph.lock().unwrap().clone();
+    egui::ScrollArea::both().show(ui, |ui| {
+        for kind in [
+            Kind::Capture,
+            Kind::PlaybackBus,
+            Kind::Speakers,
+            Kind::Recording,
+        ] {
+            ui.add_space(10.);
+            ui.strong(role(kind));
+            for ch in graph.active().filter(|c| c.port.kind == kind) {
+                ui.horizontal(|ui| {
+                    ui.add_sized([150., 30.], egui::Label::new(&ch.name).truncate())
+                        .on_hover_text(&ch.name);
+                    strip_picker(ui, ch, &gui.shared, &gui.tx, 300.);
+                    ui.weak(ch.state());
+                });
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
 fn routing_panel(ui: &mut egui::Ui, gui: &mut Gui) {
     let nodes: Vec<NodeInfo> = gui
         .shared
@@ -1785,7 +1861,7 @@ fn patchbay(ui: &mut egui::Ui, gui: &mut Gui) {
         ui.add_sized([230., 60.], egui::Label::new("Inputs"));
         for ch in &outs {
             let hardware = ch.port.kind == Kind::Speakers;
-            let device = if hardware {
+            let device = if ch.port.kind.uses_endpoint() {
                 peers(ch, &gui.shared)
             } else {
                 ch.port.description()
@@ -1905,6 +1981,9 @@ fn devices(ui: &mut egui::Ui, gui: &mut Gui) {
     ui.spacing_mut().interact_size.y = 30.;
     ui.spacing_mut().item_spacing = Vec2::new(8., 8.);
     ui.heading("Devices & profiles");
+    #[cfg(not(target_os="linux"))]
+    ui.label("Virtual strips connect to existing audio cables. Choose their endpoints here or in Routing.");
+    #[cfg(target_os="linux")]
     ui.label("Virtual inputs appear as speakers in apps. Virtual outputs appear as microphones. Hide a device to keep its settings without publishing it.");
     ui.add_space(5.);
     ui.horizontal(|ui| {
@@ -1994,7 +2073,7 @@ fn devices(ui: &mut egui::Ui, gui: &mut Gui) {
                 .char_limit(40)
                 .desired_width(205.),
         );
-        if !gui.new_kind.virtual_device() {
+        if gui.new_kind.uses_endpoint() {
             hardware_picker(
                 ui,
                 "new_target",
@@ -2091,14 +2170,14 @@ fn devices(ui: &mut egui::Ui, gui: &mut Gui) {
                                 .desired_width(196.),
                         )
                         .changed();
-                    if !kind.virtual_device() {
+                    if kind.uses_endpoint() {
                         dirty |=
                             hardware_picker(ui, "hardware", kind, &mut port.target, &devices, 290.);
                     }
                     dirty |= ui
                         .checkbox(
                             &mut port.enabled,
-                            if kind.virtual_device() {
+                            if !kind.uses_endpoint() {
                                 "Expose in apps"
                             } else {
                                 "Active"
@@ -2232,7 +2311,14 @@ fn fader(ui: &mut egui::Ui, ch: &Arc<Channel>, size: Vec2) {
 fn perf_panel(ui: &mut egui::Ui, gui: &mut Gui) {
     let rate = gui.shared.rate as f64;
     ui.horizontal(|ui| {
-        ui.label(RichText::new("RT callback cost vs quantum budget").strong());
+        ui.label(
+            RichText::new(if cfg!(target_os = "linux") {
+                "RT callback cost vs quantum budget"
+            } else {
+                "Mixer processing time per block"
+            })
+            .strong(),
+        );
         if ui.small_button("reset").clicked() {
             gui.client.reset = true;
         }
@@ -2356,8 +2442,12 @@ fn settings(ctx: &egui::Context, gui: &mut Gui) {
             ui.strong("Global shortcuts");
             let sh=&gui.shared;
             let mut keys=sh.shortcuts.load(Relaxed);
-            if ui.checkbox(&mut keys,"Ask the desktop to assign shortcuts").changed(){sh.shortcuts.store(keys,Relaxed);}
-            ui.weak("Toggle microphone mute, adjust hardware output volume and hold to talk. Your desktop chooses the final keys.");
+            if ui.checkbox(&mut keys,if cfg!(target_os="linux"){"Ask the desktop to assign shortcuts"}else{"Enable global shortcuts"}).changed(){sh.shortcuts.store(keys,Relaxed);}
+            if cfg!(target_os="linux"){
+                ui.weak("Toggle microphone mute, adjust hardware output volume and hold to talk. Your desktop chooses the final keys.");
+            }else{
+                ui.weak("Hold Ctrl + Alt and press M to mute microphones, ↑ or ↓ to adjust output gain, or Space to talk.");
+            }
             ui.label(sh.shortcut_status.lock().unwrap().as_str());
             let mut muted=sh.mic_mute.load(Relaxed);
             if ui.checkbox(&mut muted,"Mute all hardware inputs").changed(){sh.mic_mute.store(muted,Relaxed);}
@@ -2430,6 +2520,7 @@ fn settings(ctx: &egui::Context, gui: &mut Gui) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn unity_device(ui: &mut egui::Ui, sh: &Shared, ch: &Channel, device: &NodeInfo) {
     if device.is_ours() || device.name.is_empty() || device.default_direction().is_none() {
         return;
@@ -2457,6 +2548,7 @@ fn unity_device(ui: &mut egui::Ui, sh: &Shared, ch: &Channel, device: &NodeInfo)
     });
 }
 
+#[cfg(target_os = "linux")]
 fn desktop_fader(ui: &mut egui::Ui, sh: &Shared, default: Option<&String>) {
     let channels = sh.all_channels();
     let selected = sh.unity.lock().unwrap().desktop.clone();

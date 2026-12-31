@@ -52,7 +52,13 @@ else
     "$bin" --config mix.toml --headless --duration 5 >report &
 fi
 mixer=$!
-sleep 1
+# A cold launch can take longer than one second on a busy builder.
+for _ in {1..60}; do
+    if pw-link -o | grep -q '^voicemeter.stream:'; then break; fi
+    kill -0 "$mixer"
+    sleep .05
+done
+sleep .2
 if pw-link -l | grep -q voicemeter.mic-in; then
     echo "Mic input connected without an external source" >&2
     pw-link -l

@@ -18,6 +18,7 @@ pub fn header(ctx: &egui::Context) -> egui::TextureHandle {
     )
 }
 
+#[cfg(target_os = "linux")]
 pub fn tray() -> Vec<ksni::Icon> {
     let sizes: &[&[u8]] = &[
         include_bytes!("../packaging/icons/16.png"),
@@ -44,6 +45,7 @@ pub fn tray() -> Vec<ksni::Icon> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn icon_sizes_and_tray_alpha() {
     assert_eq!(window().width, 256);

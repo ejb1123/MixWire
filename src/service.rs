@@ -1,5 +1,12 @@
-//! Local control plane. Only the engine process connects to PipeWire.
-//! The socket is inside the user's private runtime directory, never on TCP.
+#[cfg(unix)]
+use std::os::unix::{
+    fs::MetadataExt,
+    net::{UnixListener, UnixStream},
+};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
+// Local control plane. Only the engine process connects to PipeWire.
+// The socket is inside the user's private runtime directory, never on TCP.
 use crate::{
     engine::Command,
     layout::Layout,
@@ -13,10 +20,6 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{Read, Write},
-    os::unix::{
-        fs::MetadataExt,
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     process::Stdio,
     sync::{atomic::Ordering::Relaxed, mpsc, Arc},
@@ -87,11 +90,30 @@ enum Response {
     Error(String),
 }
 fn socket() -> Result<PathBuf> {
+    #[cfg(windows)]
+    let dir =
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("No local app data directory")?)
+            .join("MixWire");
+    #[cfg(windows)]
+    fs::create_dir_all(&dir)?;
+    #[cfg(target_os = "macos")]
+    let dir = {
+        use std::os::unix::fs::DirBuilderExt;
+        let path = std::env::temp_dir().join("mixwire");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path)?;
+        path
+    };
+    #[cfg(target_os = "linux")]
     let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").context("No XDG_RUNTIME_DIR")?);
+    #[cfg(unix)]
     let meta = dir.metadata()?;
+    #[cfg(unix)]
     ensure!(
         meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
-        "Expected a private XDG_RUNTIME_DIR"
+        "Expected a private runtime directory"
     );
     Ok(dir.join("mixwire-v1.sock"))
 }
@@ -141,9 +163,16 @@ pub fn ensure_running(config: Option<&Path>) -> Result<()> {
         call(Request::Check(path))?;
         return Ok(());
     }
+    #[cfg(unix)]
     use std::os::unix::process::CommandExt;
     let mut cmd = std::process::Command::new(crate::desktop::launcher()?);
+    #[cfg(unix)]
     cmd.process_group(0);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
     cmd.arg("--engine");
     if let Some(p) = config {
         cmd.arg("--config").arg(p);
@@ -164,7 +193,10 @@ pub fn ensure_running(config: Option<&Path>) -> Result<()> {
             break;
         }
     }
-    anyhow::bail!("Could not start MixWire. See $XDG_RUNTIME_DIR/mixwire-v1.log")
+    anyhow::bail!(
+        "Could not start MixWire. See {}",
+        socket()?.with_extension("log").display()
+    )
 }
 
 pub struct Client {
@@ -312,10 +344,11 @@ pub fn handle(sh: &Shared, action: Action) {
 pub fn serve(
     listener: UnixListener,
     sh: Arc<Shared>,
-    tx: pipewire::channel::Sender<Command>,
+    tx: crate::engine::Sender,
     path: &Path,
     thread: &std::thread::JoinHandle<Result<()>>,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
     use std::os::fd::AsRawFd;
     let mut saved = Session::current(&sh);
     let mut last_save = Instant::now();
@@ -326,7 +359,12 @@ pub fn serve(
     let mut rt = perf::rt_summary();
     let mut focus = false;
     let mut running = true;
+    #[cfg(target_os = "linux")]
     crate::desktop::start(sh.clone());
+    #[cfg(not(target_os = "linux"))]
+    let mut desktop = crate::desktop::Desktop::new(&sh);
+    #[cfg(not(target_os = "linux"))]
+    listener.set_nonblocking(true)?;
     while running && !thread.is_finished() {
         if probe.elapsed() >= Duration::from_secs(1) {
             rt = perf::rt_summary();
@@ -343,15 +381,38 @@ pub fn serve(
             }
             last_save = Instant::now();
         }
-        let mut poll = libc::pollfd {
-            fd: listener.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
+        #[cfg(not(target_os = "linux"))]
+        let (mut stream, _) = {
+            if let Some(a) = desktop.tick(&sh) {
+                if matches!(a, Action::Stop) {
+                    break;
+                }
+                handle(&sh, a);
+            }
+            match listener.accept() {
+                Ok(pair) => {
+                    pair.0.set_nonblocking(false)?;
+                    pair
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(4));
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            }
         };
-        if unsafe { libc::poll(&mut poll, 1, 100) } <= 0 {
-            continue;
-        }
-        let (mut stream, _) = listener.accept()?;
+        #[cfg(target_os = "linux")]
+        let (mut stream, _) = {
+            let mut poll = libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if unsafe { libc::poll(&mut poll, 1, 100) } <= 0 {
+                continue;
+            }
+            listener.accept()?
+        };
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         let response = (|| -> Result<Response> {

@@ -1,4 +1,9 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod config;
+#[cfg(target_os = "linux")]
+mod desktop;
+#[cfg(not(target_os = "linux"))]
+#[path = "native_desktop.rs"]
 mod desktop;
 mod dsp;
 mod effects;
@@ -7,12 +12,19 @@ mod gui;
 mod icon;
 mod layout;
 mod perf;
+#[cfg(target_os = "linux")]
 mod policy;
 mod service;
 mod session;
 mod shared;
 mod ui;
+#[cfg(target_os = "linux")]
 mod unity;
+#[cfg(not(target_os = "linux"))]
+mod unity {
+    pub use crate::gain_policy::Policy;
+}
+mod gain_policy;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -23,11 +35,11 @@ use std::time::Duration;
 use config::Config;
 use shared::Shared;
 
-/// MixWire — PipeWire virtual mixer + mic processor with built-in RT performance instrumentation.
+/// MixWire — desktop audio mixer + mic processor with built-in RT performance instrumentation.
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Cli {
-    /// Config file (default: ~/.config/mixwire/config.toml if it exists).
+    /// Override the per-user config file.
     #[arg(short, long)]
     config: Option<PathBuf>,
 
@@ -85,6 +97,17 @@ struct StreamReport {
 }
 
 fn main() -> Result<()> {
+    #[cfg(all(windows, not(debug_assertions)))]
+    if std::env::args_os().len() > 1 {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn AttachConsole(pid: u32) -> i32;
+        }
+        // GUI builds have no console when opened from Explorer.
+        unsafe {
+            AttachConsole(u32::MAX);
+        }
+    }
     let cli = Cli::parse();
     if cli.print_default_config {
         print!("{}", toml::to_string_pretty(&Config::default())?);
@@ -115,11 +138,11 @@ fn main() -> Result<()> {
     }
     let (listener, _lock) = service::bind()?;
     let listener = cli.engine.then_some(listener);
-    let (tx, rx) = pipewire::channel::channel::<engine::Command>();
+    let (tx, rx) = engine::channel::<engine::Command>();
     let engine_shared = shared.clone();
     let engine_cfg = cfg.clone();
     let engine = std::thread::Builder::new()
-        .name("pw-main".into())
+        .name("audio-main".into())
         .spawn(move || engine::run(engine_cfg, engine_shared, rx))
         .context("spawning engine thread")?;
 
@@ -230,10 +253,11 @@ fn print_report(r: &Report) {
             println!("RT thread: {} {}/{}", t.comm, t.policy, t.rt_prio);
         }
     }
-    if !r
-        .threads
-        .iter()
-        .any(|t| t.policy == "FIFO" || t.policy == "RR")
+    if cfg!(target_os = "linux")
+        && !r
+            .threads
+            .iter()
+            .any(|t| t.policy == "FIFO" || t.policy == "RR")
     {
         println!("WARNING: no real-time thread. rtkit denied or module-rt not loaded.");
     }

@@ -1,4 +1,4 @@
-name: Linux packages
+name: Desktop packages
 on:
   workflow_dispatch:
   push:
@@ -25,18 +25,59 @@ jobs:
         with:
           name: MixWire-linux-x86_64
           path: target/dist/
+  windows:
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      MIXWIRE_RC: llvm-rc
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --locked --release
+      - name: Build per-user installer
+        shell: pwsh
+        run: |
+          New-Item -Type Directory -Force target/dist
+          $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $compiler)) { choco install nsis --yes }
+          & $compiler packaging/windows.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MixWire-windows-x64
+          path: target/dist/*.exe
+          if-no-files-found: error
+  macos:
+    runs-on: macos-latest
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: rustup target add --toolchain stable x86_64-apple-darwin aarch64-apple-darwin
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --locked --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - run: bash packaging/macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MixWire-macos-universal
+          path: target/dist/*.dmg
+          if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: packages
+    needs: [packages, windows, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MixWire-linux-x86_64
+          pattern: MixWire-*
+          merge-multiple: true
       - run: |
           sha256sum --check SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes MixWire-x86_64.AppImage MixWire-x86_64.flatpak SHA256SUMS
+          sha256sum MixWire-windows-x64-setup.exe MixWire-macos-universal.dmg >> SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes MixWire-x86_64.AppImage MixWire-x86_64.flatpak MixWire-windows-x64-setup.exe MixWire-macos-universal.dmg SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}

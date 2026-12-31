@@ -30,6 +30,9 @@ impl Kind {
     pub fn input(self) -> bool {
         matches!(self, Self::Capture | Self::PlaybackBus)
     }
+    pub fn uses_endpoint(self) -> bool {
+        !cfg!(target_os = "linux") || !self.virtual_device()
+    }
     pub fn virtual_device(self) -> bool {
         matches!(self, Self::PlaybackBus | Self::Recording)
     }

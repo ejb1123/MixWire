@@ -2,8 +2,30 @@
 
 # MixWire
 
-MixWire is a virtual mixer and mic processor for PipeWire, written in Rust,
-with real-time performance instrumentation built in.
+MixWire is a desktop audio mixer and microphone processor written in Rust. The mixer, signal graph, live meters, effects and profiles share one engine across platforms.
+
+| Platform | Audio backend | App routing |
+|---|---|---|
+| Linux | PipeWire and WirePlumber | Creates virtual devices, routes apps and manages system defaults |
+| Windows x64 preview | WASAPI shared mode | Captures playback through loopback and uses installed cable endpoints |
+| macOS Intel and Apple silicon preview | Core Audio | Uses installed cable endpoints |
+
+### Windows and macOS preview
+
+These builds need native hardware validation. Windows requires local Unix-domain socket support for the background engine. The Windows installer is unsigned. The universal Mac app is ad-hoc signed and has no Apple notarization. On Mac, copy MixWire to Applications and allow microphone access when prompted.
+
+1. In **Routing**, select a physical microphone and a physical speaker or headphone output. Leaving a hardware strip on **System default** follows device changes.
+2. To send processed voice into a call, assign **Processed Mic** to the playback side of an installed virtual cable. In the calling app choose that cable’s recording side as the microphone.
+3. To bring app audio into **Game**, select a different cable’s recording side on that strip. Set the app’s output to the same cable’s playback side. On Windows, **Desktop audio** can capture a playback device directly. Monitor through a different output to avoid a loop.
+4. Connect strips in **Graph** or **Patchbay**. Virtual strips stay silent when unassigned. An explicitly selected device waits for reconnection if it disappears.
+
+MixWire does not install a virtual driver on these platforms. Creating a virtual strip creates an internal bus. Choose per-app and system defaults in OS or app settings. Mixer-only microphones and unity gain control are Linux features. Keep input and output cables separate because some drivers expose paired endpoints with unrelated IDs. Use matching device rates where possible. The native backend uses the first two channels, converts sample rates with linear interpolation, and does not compensate for long-term clock drift between devices.
+
+Build on a native host using stable Rust with `cargo test --locked` and `cargo build --release --locked`. The native service test uses an empty layout and a private socket directory. For Windows packaging install LLVM for `llvm-rc` and NSIS, create `target/dist`, then run `makensis packaging/windows.nsi`. For Mac packaging install both Rust Darwin targets, build with `cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin`, then run `bash packaging/macos.sh`. The Desktop packages workflow builds all three platforms.
+
+Session files live beside `config.toml` under `%APPDATA%\MixWire` or `~/Library/Application Support/MixWire`. Stop the engine from **Desktop** before moving or uninstalling the app. Disable login startup before removing the Mac app.
+
+## Linux and PipeWire
 
 The starter layout creates these PipeWire nodes while the mixer is running. You can replace or remove all of them.
 
@@ -19,7 +41,7 @@ Everything on the audio path runs in libpipewire's real-time data thread and tou
 only atomics and lock-free single-producer/single-consumer rings. No allocation, no
 locks, no syscalls other than a clock read for the timing probe.
 
-## Build and run
+## Linux build and run
 
 ```sh
 nix develop            # rustc, cargo, clippy, pkg-config, pipewire headers, perf, flamegraph
@@ -221,7 +243,11 @@ src/
   desktop.rs    Tray, shortcuts and login startup
   effects.rs    Per-channel rack and controls
   shared.rs     Channel state, atomics and performance counters
-  engine.rs     PipeWire streams and real-time audio callbacks
+  engine.rs     Shared graph, audio buffers and DSP callbacks
+  engine/pipewire.rs  Linux streams and device registry
+  engine/native.rs    WASAPI and Core Audio streams
+  engine/rate.rs      Streaming sample rate conversion
+  native_desktop.rs   Windows and macOS tray, shortcuts and startup
   layout.rs     Device definitions and routing graph
   session.rs    Saved mixes and app routing
   policy.rs     Optional WirePlumber policy setup

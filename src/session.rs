@@ -79,7 +79,7 @@ impl Session {
             !key.starts_with("Stream/Input/Audio|voicemeter.")
                 && !key.starts_with("Stream/Output/Audio|voicemeter.")
         });
-        for p in layout.ports.iter().filter(|p| !p.kind.virtual_device()) {
+        for p in layout.ports.iter().filter(|p| p.kind.uses_endpoint()) {
             if !p.target.is_empty() {
                 self.routes.insert(p.route_key(), p.target.clone());
             }
@@ -148,6 +148,7 @@ impl Session {
 impl Shared {
     // A virtual system default cannot also be the mixer's physical endpoint.
     // Keep the device currently in use instead of letting policy pick a different card.
+    #[cfg(any(target_os = "linux", test))]
     pub fn pin_hardware(&self, direction: &str) {
         use crate::layout::Kind;
         let kind = if direction == "source" {
@@ -206,6 +207,7 @@ impl NodeInfo {
         (!identity.is_empty()).then(|| format!("{}|{}", self.media_class, identity))
     }
 
+    #[cfg(any(target_os = "linux", test))]
     fn accepts(&self, target: &NodeInfo) -> bool {
         !(self.is_ours() && target.is_ours())
             && !target.name.is_empty()
@@ -221,13 +223,16 @@ impl NodeInfo {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 #[derive(Default)]
 pub struct Router {
     // Stream serial -> target serial. Reapply only when an endpoint changes.
     applied: BTreeMap<String, String>,
+    #[cfg(target_os = "linux")]
     pub metadata_id: Option<u32>,
 }
 
+#[cfg(any(target_os = "linux", test))]
 impl Router {
     pub fn reconcile(&mut self, shared: &Shared, mut set: impl FnMut(u32, Option<&str>)) {
         let nodes = shared.nodes.lock().unwrap();
@@ -501,7 +506,12 @@ impl Session {
         if previous.is_none_or(|s| s.ptt != self.ptt) {
             sh_ptt(shared, self.ptt);
         }
-        Ok(routes)
+        let sends_changed = previous.is_some_and(|s| {
+            s.layout
+                .as_ref()
+                .is_some_and(|old| old.sends != layout.sends)
+        });
+        Ok(routes || (!cfg!(target_os = "linux") && sends_changed))
     }
 }
 

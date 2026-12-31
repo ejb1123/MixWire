@@ -77,7 +77,8 @@ mode "$serial"
 pw-record -P '{node.name=late}' --target test-mic --rate 48000 --channels 1 --raw - >/dev/null &
 pw-record -P '{node.name=other-mix}' --target voicemeter.stream --rate 48000 --channels 2 --raw - >/dev/null &
 parecord --raw >/dev/null &
-pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=hot-mic media.class=Audio/Source/Virtual object.linger=true audio.position=[ MONO ] priority.session=5 }'
+# Create simulated hardware from the manager connection so the creator retains access while ordinary clients are restricted.
+PIPEWIRE_REMOTE=pipewire-0-manager pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=hot-mic media.class=Audio/Source/Virtual object.linger=true audio.position=[ MONO ] priority.session=5 }'
 sleep .6
 check_hidden
 grep -q 'node.name = "hot-mic"' all-nodes

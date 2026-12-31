@@ -119,6 +119,14 @@ impl Dsp {
 
 impl Config {
     pub fn default_path() -> Option<PathBuf> {
+        #[cfg(windows)]
+        return std::env::var_os("APPDATA")
+            .map(|home| PathBuf::from(home).join("MixWire/config.toml"));
+        #[cfg(target_os = "macos")]
+        return std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home).join("Library/Application Support/MixWire/config.toml")
+        });
+        #[cfg(target_os = "linux")]
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
@@ -126,7 +134,11 @@ impl Config {
                 let path = d.join("mixwire").join("config.toml");
                 let legacy = d.join("voicemeter").join("config.toml");
                 let configured = |p: &Path| p.exists() || p.with_extension("session.json").exists();
-                if !configured(&path) && configured(&legacy) { legacy } else { path }
+                if !configured(&path) && configured(&legacy) {
+                    legacy
+                } else {
+                    path
+                }
             })
     }
 

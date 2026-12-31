@@ -15,7 +15,7 @@ use pipewire::{
         sys,
     },
 };
-use serde::{Deserialize, Serialize};
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -24,14 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Policy {
-    pub devices: BTreeSet<String>,
-    /// Exact desktop playback bus and speaker strip. Never commandeer a new default.
-    pub desktop: Option<(String, String)>,
-}
-
+pub use crate::gain_policy::Policy;
 #[derive(Default, Clone)]
 struct Props {
     volumes: Vec<f32>,

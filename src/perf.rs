@@ -10,6 +10,11 @@ pub struct ThreadSched {
 }
 
 /// Scheduling policy of every thread in this process, read from /proc.
+#[cfg(not(target_os = "linux"))]
+pub fn thread_sched() -> Vec<ThreadSched> {
+    Vec::new()
+}
+#[cfg(target_os = "linux")]
 pub fn thread_sched() -> Vec<ThreadSched> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir("/proc/self/task") else {
@@ -38,13 +43,27 @@ pub fn thread_sched() -> Vec<ThreadSched> {
             _ => "?",
         }
         .to_string();
-        out.push(ThreadSched { comm, policy, rt_prio });
+        out.push(ThreadSched {
+            comm,
+            policy,
+            rt_prio,
+        });
     }
     out.sort_by(|a, b| b.rt_prio.cmp(&a.rt_prio).then(a.comm.cmp(&b.comm)));
     out
 }
 
 /// Summary of the real-time situation for display: "data-loop.0 RR/20" or "no RT thread".
+#[cfg(not(target_os = "linux"))]
+pub fn rt_summary() -> String {
+    if cfg!(windows) {
+        "WASAPI"
+    } else {
+        "Core Audio"
+    }
+    .into()
+}
+#[cfg(target_os = "linux")]
 pub fn rt_summary() -> String {
     let rt: Vec<String> = thread_sched()
         .into_iter()
@@ -68,6 +87,9 @@ pub struct CpuSampler {
 
 impl CpuSampler {
     pub fn new() -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let tps = 1_000_000;
+        #[cfg(target_os = "linux")]
         let tps = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
         Self {
             last_ticks: read_cpu_ticks().unwrap_or(0),
@@ -93,6 +115,17 @@ impl CpuSampler {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn read_cpu_ticks() -> Option<u64> {
+    static START: std::sync::OnceLock<cpu_time::ProcessTime> = std::sync::OnceLock::new();
+    Some(
+        START
+            .get_or_init(cpu_time::ProcessTime::now)
+            .elapsed()
+            .as_micros() as u64,
+    )
+}
+#[cfg(target_os = "linux")]
 fn read_cpu_ticks() -> Option<u64> {
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
     let r = stat.rfind(')')?;
@@ -105,18 +138,39 @@ fn read_cpu_ticks() -> Option<u64> {
 
 /// Lock all current and future pages so the RT path never page-faults.
 /// Returns false if RLIMIT_MEMLOCK is too small (default 8 MB is usually too small).
+#[cfg(target_os = "linux")]
 pub fn lock_memory() -> bool {
     unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) == 0 }
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn memlock_limit_kb() -> Option<u64> {
-    let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    None
+}
+#[cfg(target_os = "linux")]
+pub fn memlock_limit_kb() -> Option<u64> {
+    let mut rl = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     let r = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut rl) };
-    (r == 0).then_some(if rl.rlim_cur == libc::RLIM_INFINITY { u64::MAX } else { rl.rlim_cur / 1024 })
+    (r == 0).then_some(if rl.rlim_cur == libc::RLIM_INFINITY {
+        u64::MAX
+    } else {
+        rl.rlim_cur / 1024
+    })
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn rtprio_limit() -> Option<u64> {
-    let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    None
+}
+#[cfg(target_os = "linux")]
+pub fn rtprio_limit() -> Option<u64> {
+    let mut rl = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     let r = unsafe { libc::getrlimit(libc::RLIMIT_RTPRIO, &mut rl) };
     (r == 0).then_some(rl.rlim_cur)
 }
